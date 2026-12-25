@@ -1,0 +1,7 @@
+/research/repositories/
+/target/
+/dist/
+*.sqlite*
+*.pdb
+*.zip
+*.exe

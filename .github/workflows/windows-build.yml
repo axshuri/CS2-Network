@@ -1,0 +1,73 @@
+name: Windows build
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**/*.md', 'research/**']
+  pull_request:
+    branches: [main]
+    paths-ignore: ['**/*.md', 'research/**']
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      RUST_BACKTRACE: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure stable Rust MSVC
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
+          rustup default stable
+          rustc -vV
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-msvc-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            windows-msvc-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}-
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets
+      - name: Unit tests
+        run: cargo test --workspace
+      - name: Check
+        run: cargo check --workspace
+      - name: Release build
+        run: cargo build --release --target x86_64-pc-windows-msvc
+      - name: Package portable build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force dist/portable | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/CS2NetworkIntelligence.exe dist/portable/
+          Copy-Item README.txt, USER_GUIDE.md, KNOWN_LIMITATIONS.md, Cargo.lock dist/portable/
+          Push-Location dist/portable
+          Get-ChildItem -File | Sort-Object Name | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content ../manifest.txt -Encoding ascii
+          Move-Item ../manifest.txt SHA256SUMS.txt
+          Pop-Location
+          Compress-Archive -Path dist/portable/* -DestinationPath dist/CS2NetworkIntelligence-Windows-x64.zip
+          Get-FileHash dist/*.zip,dist/portable/CS2NetworkIntelligence.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content dist/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CS2NetworkIntelligence-Windows-x64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 21

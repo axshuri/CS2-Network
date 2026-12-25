@@ -1,0 +1,31 @@
+# Reference analysis — Windows, CS2
+
+All references were cloned with history under research/repositories. Paths below are relative to the indicated revision. This is a targeted static review of source and manifests, not a line-by-line audit or an execution of third-party programs. No upstream source or assets are incorporated.
+
+## Shared wire evidence
+
+GET https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid=730 is used by all three CS2 paths. A direct HTTPS read during review returned revision 1797464577. The observed pops object is keyed by location code. Sample pop fields included desc, geo, partners, tier and relays. The relay member inventory showed ipv4 and port_range (two integers). No observed hostname, globally unique per-relay ID or IPv6 contract. api.rs in B reads longitude first. Do not equate geographic coordinates with country, pop code with a machine, or successful HTTP with reachable relays. Use code plus address and interval as a local identity. Preserve unparsed metadata in snapshots. Treat ipv6 as a defensive extension.
+
+## A — [cs2-server-picker](https://github.com/FN-FAL113/cs2-server-picker/tree/2482cc3278d917ec71a20d675ebb32e8cb96e871) / CS2ServerPicker
+
+* CS2ServerPicker.vbproj, App.vb, App.Designer.vb, packages.config and Settings.vb show a VB Windows Forms application, .NET Framework and Newtonsoft.Json 13.0.3. App coordinates grid and actions. Services/DataGridViewService.vb handles display.
+* Services/ServerService.vb downloads via WebClient, selects revision, pops, relays and ipv4 tokens, builds description plus code keys and comma-separated address lists. Substring cluster matching yields a second dictionary. No per-address port check in the block path. Missing selected tokens can break string conversion. Operation guards and exception handling cannot validate partial external changes.
+* The same module checks netsh output for CS2ServerPicker_ plus a space-stripped label and adds outbound ANY blocks. Substring collisions and language-sensitive status checks are risks. Services/PingService.vb uses SendPingAsync and a positive round-trip test, losing legitimate zero-ms results. Presets/Presets.vb reads/writes presets.json with selection and exception logic. My.Settings stores revision and update preferences. Services/LogService.vb appends logs. Services/VersionService.vb checks https://api.github.com/repositories/649341649/releases . No standalone test suite identified.
+* Keep the distinction between grouped and raw views. Avoid broad protocol rules and display-name identities.
+
+## B — [cs2serverblocker](https://github.com/fpsheaven/cs2serverblocker/tree/a2beb9d3b47f6b070879611e180174beeacdd51d)
+
+* Cargo.toml, build.rs and src/main.rs define Rust 2021, eframe/egui 0.31, winres, image, blocking Reqwest 0.12 and Serde. src/app.rs starts workers and polls channels for loading, rule sync and actions. src/map.rs and world_data.rs supply map presentation. infer_country uses description heuristics. Country/continent totals and except selections are UI state. No persisted preset database or route benchmark located.
+* src/api.rs fetch_server_locations deserializes a map with optional description and coordinates. Relay IPv4 is a string. Optional range vectors need two convertible u16 entries. Reversed ends are sorted. Empty relay groups and invalid coordinates are skipped, so a valid network endpoint can disappear for display reasons. Errors propagate as strings.
+* src/firewall.rs uses CS2_Block names, parses legacy names, queries PowerShell with netsh fallback and batches netsh via PowerShell. A location combines IPs and extreme port bounds for both directions and TCP/UDP. Gaps can be overblocked. Names alone cannot prove effective state. Tests include rule-name parsing. Borrow the worker/channel pattern and range validation concept.
+ 
+## C — [server-picker-x](https://github.com/FN-FAL113/server-picker-x/tree/1568b6a3e911bf958fe0adbca0565b855399e817) / ServerPickerX
+
+* Program.cs and App.axaml.cs bootstrap Avalonia. ServerPickerX.csproj targets .NET 10 with Avalonia 12, CommunityToolkit.Mvvm and Microsoft DI. Services/DependencyInjection/ServiceLocator.cs wires services. Views, ViewModels/MainWindowViewModel.cs and PresetManagerWindowViewModel.cs separate presentation and selection.
+* Services/Servers/ServerDefinition.cs defaults to https://api.steampowered.com/ISteamApps/GetSDRConfig/v1/?appid={0} . ServerDefinitionProvider.cs loads ServerDefinitions.json. CS2 and Perfect World use 730 with opposing China keyword tests. ConfiguredServerDataService.cs checks revision and pops, enumerates relays, copies ipv4 with empty fallback, derives flag paths from description and code and merges matching labels including Sweden and India. String matching is not verified geography.
+* Services/SystemFirewalls/WindowsFirewallService.cs uses INetFwPolicy2.Rules.Item, removes same-name rules and recreates enabled outbound protocol 256 blocks for all profiles with comma-joined IPv4. Prefix server_picker_x_ plus normalized description can collide. No port scoping. LinuxFirewallService.cs is separate. Services/Settings/JsonSetting.cs persists settings.json, revisions, selected presets and blocked keys. Services/Versions/VersionService.cs checks https://api.github.com/repositories/1141835010/releases .
+* SystemPingService.cs and IcmpSocketPingService.cs contain managed ping, socket echo and fallback handling. Sibling ServerPickerX.Tests covers model, DI, settings, ping, Linux firewall and view models. Windows policy verification still needs independent testing. Adopt service isolation, explicit provider configuration and separate raw endpoints.
+
+## Licensing and recommendation
+
+A and C root LICENSE files contain GPLv3. Treat derived distribution as requiring GPL-compatible terms, notices and corresponding source. B has no root license or Cargo license declaration at this checkout. Assume no redistribution permission. Keep clones private and excluded from packaging. Independently implement Rust services, local SQLite snapshots, typed endpoint validation, a worker queue and a separately elevated rule operation. Review dependency notices before distribution. See TECHNICAL_SPECIFICATION.md.
