@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="372" height="28" viewBox="0 0 372 28" role="img" aria-labelledby="title">
+  <title id="title">Windows x64 target, Rust 2021 edition, SQLite storage</title>
+  <g fill="#1b2029" stroke="#374151">
+    <rect x=".5" y=".5" width="145" height="27" rx="6"/>
+    <rect x="154.5" y=".5" width="107" height="27" rx="6"/>
+    <rect x="270.5" y=".5" width="101" height="27" rx="6"/>
+  </g>
+  <g font-family="Segoe UI, Arial, sans-serif" font-weight="600" font-size="12" fill="#f3f4f6" text-anchor="middle">
+    <text x="73" y="18.5">Target · Windows x64</text>
+    <text x="208" y="18.5">Rust · 2021</text>
+    <text x="321" y="18.5">SQLite</text>
+  </g>
+</svg>

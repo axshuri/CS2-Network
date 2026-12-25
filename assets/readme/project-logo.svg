@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="160" viewBox="0 0 960 160" role="img" aria-labelledby="title description">
+  <title id="title">CS2 Network Intelligence</title>
+  <desc id="description">A blue signal mark connects two branching network paths on a charcoal grid.</desc>
+  <defs>
+    <pattern id="grid" patternUnits="userSpaceOnUse" width="24" height="24" x="0" y="8">
+      <circle cx="1" cy="1" r="1" fill="#303744"/>
+    </pattern>
+    <linearGradient id="signal" x2="0.85" y2="1">
+      <stop stop-color="#4184ff"/>
+      <stop offset="1" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="#2563eb" stop-opacity="0"/>
+      <stop offset=".37" stop-color="#60a5fa"/>
+      <stop offset=".64" stop-color="#60a5fa"/>
+      <stop offset="1" stop-color="#2563eb" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#2563eb" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#2563eb" stop-opacity="0"/>
+    </radialGradient>
+    <g id="hop">
+      <circle r="6" fill="#111318" stroke="#60a5fa" stroke-width="2"/>
+      <circle r="2" fill="#bfdbfe"/>
+    </g>
+    <g id="fork" fill="none" stroke="#364968" stroke-width="1.5" stroke-linejoin="round">
+      <path d="M75 32H228L276 80M348 80L300 128H159"/>
+      <circle cx="228" cy="32" r="4" fill="#1b2029"/>
+      <circle cx="300" cy="128" r="4" fill="#1b2029"/>
+    </g>
+  </defs>
+  <rect width="960" height="160" rx="16" fill="#111318"/>
+  <rect width="960" height="160" rx="16" fill="url(#grid)"/>
+  <ellipse cx="480" cy="80" rx="208" ry="80" fill="url(#halo)"/>
+  <use href="#fork"/>
+  <use href="#fork" transform="translate(960 160) rotate(180)"/>
+  <path d="M4 104H132L156 80H372L396 56H564L588 80H804L828 56H956" fill="none" stroke="url(#fade)" stroke-width="2.5" stroke-linejoin="round"/>
+  <g>
+    <use href="#hop" x="156" y="80"/>
+    <use href="#hop" x="276" y="80"/>
+    <use href="#hop" x="396" y="56"/>
+    <use href="#hop" x="564" y="56"/>
+    <use href="#hop" x="684" y="80"/>
+    <use href="#hop" x="804" y="80"/>
+  </g>
+  <rect x="428" y="28" width="104" height="104" rx="27" fill="#111a2e" stroke="#334d7a"/>
+  <rect x="436" y="36" width="88" height="88" rx="20" fill="url(#signal)"/>
+  <path d="M462 101V86M480 101V70M498 101V55" fill="none" stroke="#f3f4f6" stroke-width="9" stroke-linecap="round"/>
+</svg>
