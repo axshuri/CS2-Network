@@ -4,18 +4,18 @@ Target Windows 10/11 x64. The local release attempt stopped because the Windows 
 
 ## GitHub Actions
 
-1. Place Cargo.toml, Cargo.lock, src, .github/workflows, README.txt, IMPLEMENTATION_STATUS.md and the Markdown guides at the repository root. Include .gitignore and research notes. Keep the cloned repositories out of Git.
-2. Enable Actions. Push a source change to any branch, open a pull request against main, or select Actions → Windows build → Run workflow on the default branch. Markdown-only and research-only push/PR changes are ignored.
-3. Review each job log. A Windows runner configures stable MSVC, restores caches, checks formatting, runs Clippy, tests and check, then builds release and packages. Clippy warnings are visible. Compilation and test errors fail the run.
-4. On success download CS2NetworkIntelligence-Windows-x64 from the run summary within 21 days. Extract the artifact and find the ZIP, SHA256SUMS.txt and portable directory. The portable manifest covers its files. The outer manifest covers the ZIP and EXE. Verify with Get-FileHash -Algorithm SHA256. The committed Cargo.lock is required for locked CI builds.
-5. Manually run the acceptance checks below before tagging. For version 0.1.0, match the Cargo package version and use these commands from a tested commit.
+Keep both workflows and the three scripts under `.github/ci/` in the same commit as the source, Cargo.lock, README.txt and guides. Enable GitHub Actions and GitHub-owned actions on hosted Windows runners. No PAT or external signing key is needed. See [settings and validation](research/CI_CD_REPORT.md).
+
+1. Push to main, open a PR against main, or choose [Windows build](https://github.com/axshuri/CS2-Network/actions/workflows/windows-build.yml) → Run workflow. Check the source SHA and every step.
+2. Sign in and download **CS2NetworkIntelligence-Windows-x64-N** from Artifacts within 21 days. N is the attempt number. Extract once, compare `Get-FileHash .\CS2NetworkIntelligence-Windows-x64.zip -Algorithm SHA256` with SHA256SUMS.txt, then extract the portable ZIP. Its internal manifest covers the executable, metadata and user guides.
+3. For an official release, use a fresh tag on the tested commit. The following example **publishes a public prerelease** on a public repository.
 
 ~~~powershell
-git tag -a v0.1.0 -m "Windows release 0.1.0"
-git push origin v0.1.0
+git tag -a v0.1.0-rc.1 -m "Windows release candidate 1"
+git push origin v0.1.0-rc.1
 ~~~
 
-The tag workflow accepts stable vMAJOR.MINOR.PATCH tags, calls the same build and uses the GitHub-provided token only for publication with contents write permission. Check repository Actions permission settings and tag protections. No ordinary commit publishes a release. After publication use the repository Releases page or /releases/latest. No repository URL is configured here.
+Use `v0.1.0` instead for a stable release. The tag defines the release version. Cargo's own version remains visible in BUILD-INFO.json. Check [Releases](https://github.com/axshuri/CS2-Network/releases) for all four assets and verify the versioned ZIP against its accompanying manifest. Ordinary builds never publish. Retry a failed publishing job with its original build artifact. Investigate conflicting drafts manually and never move a released tag.
 
 ## Optional local build
 
@@ -24,10 +24,11 @@ Use Visual Studio C++ Build Tools, MSVC x64 and a Windows SDK, plus stable Rust 
 ~~~powershell
 rustup target add x86_64-pc-windows-msvc
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets
-cargo test --workspace
-cargo check --workspace
-cargo build --release --target x86_64-pc-windows-msvc
+cargo clippy --locked --workspace --all-targets
+cargo test --locked --workspace --all-targets
+cargo check --locked --workspace --all-targets
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-C target-feature=+crt-static'
+cargo build --locked --release --target x86_64-pc-windows-msvc
 ~~~
 
 Expected output is target/x86_64-pc-windows-msvc/release/CS2NetworkIntelligence.exe. SQLite compiles from bundled C sources. TLS uses the Windows system trust store. Check DLL dependencies with dumpbin /dependents and launch on clean Windows 10 and 11 hosts before declaring the package portable. No installer is supplied.
@@ -36,7 +37,7 @@ Expected output is target/x86_64-pc-windows-msvc/release/CS2NetworkIntelligence.
 
 The workflow starts the actual packaged executable with --startup-check in an isolated LOCALAPPDATA directory. This exercises the startup data loader and constructs egui frames for all nine pages without opening a native window, making external requests or editing the firewall. The release workflow compares downloaded files against the build manifest before publication. A headless frame cannot verify graphics drivers, visual layout or interactive responsiveness.
 
-Use cargo fmt --check and cargo clippy --all-targets as additional checks. Reproduce CI with cargo build --locked --release --target x86_64-pc-windows-msvc. Keep IMPLEMENTATION_STATUS.md at the repository root for the packaging step.
+Use cargo fmt --check and cargo clippy --all-targets as additional checks. Reproduce CI with cargo build --locked --release --target x86_64-pc-windows-msvc. Run .github/ci/Test-Pipeline.ps1 from 64-bit PowerShell to exercise packaging and the offline release tests.
 
 ## Acceptance checks still required
 

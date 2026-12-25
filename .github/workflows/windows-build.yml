@@ -1,77 +1,110 @@
 name: Windows build
 on:
   push:
-    branches: ['**']
-    paths-ignore: ['**/*.md', 'research/**']
+    branches: [main]
   pull_request:
     branches: [main]
-    paths-ignore: ['**/*.md', 'research/**']
   workflow_dispatch:
   workflow_call:
+    inputs:
+      release_tag:
+        type: string
+        default: ''
+    outputs:
+      artifact_id:
+        value: ${{ jobs.windows.outputs.artifact_id }}
 
 permissions:
   contents: read
+concurrency:
+  group: windows-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   windows:
-    runs-on: windows-latest
-    timeout-minutes: 60
+    runs-on: windows-2025
+    timeout-minutes: 75
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
-      CARGO_TERM_COLOR: always
       CARGO_BUILD_TARGET: x86_64-pc-windows-msvc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: '-C target-feature=+crt-static'
       RUST_BACKTRACE: '1'
+      RUSTUP_TOOLCHAIN: stable
+      VERSION_TAG: ${{ inputs.release_tag || '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-      - name: Configure stable Rust MSVC
+      - name: Verify source and Windows build prerequisites
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target x86_64-pc-windows-msvc
-          rustup default stable
+          . ./.github/ci/Distribution.ps1
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
+          if ($env:VERSION_TAG) {
+            Assert-VersionTag $env:VERSION_TAG
+            if ($env:GITHUB_REF -cne "refs/tags/$env:VERSION_TAG") { throw 'Unexpected tag' }
+          }
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -products * -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs -or !(Test-Path "${env:ProgramFiles(x86)}/Windows Kits/10/Lib/*/um/x64/kernel32.lib")) {
+            throw 'Runner needs x64 MSVC and Windows SDK'
+          }
+          $dumpbin = Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Sort-Object FullName | Select-Object -Last 1
+          if (!$dumpbin) { throw 'MSVC dumpbin not found' }
+          "DUMPBIN_PATH=$($dumpbin.FullName)" >> $env:GITHUB_ENV
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target $env:CARGO_BUILD_TARGET
+          if ($LASTEXITCODE) { throw 'Rust setup failed' }
           rustc -vV
-      - uses: actions/cache@v4
+      - name: Exercise packaging and release safeguards offline
+        run: ./.github/ci/Test-Pipeline.ps1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: windows-msvc-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            windows-msvc-v1-${{ hashFiles('Cargo.toml', 'Cargo.lock') }}-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-      - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets
-      - name: Unit tests
-        run: cargo test --locked --workspace
-      - name: Check
-        run: cargo check --locked --workspace
-      - name: Release build
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
-      - name: Package portable build
-        shell: pwsh
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-windows-x64-v2-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-windows-x64-v2-
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --workspace --all-targets
+      - run: cargo test --locked --workspace --all-targets
+      - run: cargo check --locked --workspace --all-targets
+      - run: cargo build --locked --release --target x86_64-pc-windows-msvc
+      - name: Package and verify Windows x64 distribution
         run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force dist/portable | Out-Null
-          Copy-Item target/x86_64-pc-windows-msvc/release/CS2NetworkIntelligence.exe dist/portable/
-          Copy-Item README.txt, USER_GUIDE.md, KNOWN_LIMITATIONS.md, IMPLEMENTATION_STATUS.md, Cargo.lock dist/portable/
-          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'cs2-startup-check'
-          $probe = Start-Process -FilePath (Resolve-Path dist/portable/CS2NetworkIntelligence.exe).Path -ArgumentList '--startup-check' -WindowStyle Hidden -PassThru
-          if (-not $probe.WaitForExit(60000)) { throw 'Packaged executable startup check timed out' }
-          if ($probe.ExitCode -ne 0) { throw "Packaged executable startup failed with code $($probe.ExitCode)" }
-          Push-Location dist/portable
-          Get-ChildItem -File | Sort-Object Name | Get-FileHash -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
-            Set-Content ../manifest.txt -Encoding ascii
-          Move-Item ../manifest.txt SHA256SUMS.txt
-          Pop-Location
-          Compress-Archive -Path dist/portable/* -DestinationPath dist/CS2NetworkIntelligence-Windows-x64.zip
-          Get-FileHash dist/*.zip,dist/portable/CS2NetworkIntelligence.exe -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
-            Set-Content dist/SHA256SUMS.txt -Encoding ascii
-      - uses: actions/upload-artifact@v4
+          . ./.github/ci/Distribution.ps1
+          $metadata = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw 'Cargo metadata failed' }
+          $compiler = rustc --version
+          if ($LASTEXITCODE) { throw 'Missing compiler version' }
+          $dist = Join-Path $env:RUNNER_TEMP 'cs2-dist'
+          $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $exe = Join-Path $PWD "target/$TargetTriple/release/$Binary"
+          $imports = & $env:DUMPBIN_PATH /dependents $exe
+          if ($LASTEXITCODE) { throw 'Could not inspect Windows imports' }
+          $imports
+          if ($imports -match '^\s*(vcruntime|msvcp|concrt|sqlite3|libcrypto|libssl)\S*\.dll\s*$') {
+            throw 'Unexpected external runtime dependency. Review the import list before packaging.'
+          }
+          New-Distribution $PWD.Path $dist $exe $env:VERSION_TAG $env:GITHUB_SHA $metadata.packages[0].version $compiler $url
+          Assert-Distribution $PWD.Path "$dist/assets" $env:VERSION_TAG $env:GITHUB_SHA
+      - name: Run packaged headless startup check
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'cs2-smoke'
+          $dir = Join-Path $env:RUNNER_TEMP 'cs2-dist/assets'
+          $app = Start-Process "$dir/CS2NetworkIntelligence.exe" -WorkingDirectory $dir -ArgumentList '--startup-check' -WindowStyle Hidden -PassThru
+          if (!$app.WaitForExit(60000)) { $app.Kill(); throw 'Startup timed out' }
+          if ($app.ExitCode -ne 0) { throw "Startup failed with exit code $($app.ExitCode)" }
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: CS2NetworkIntelligence-Windows-x64
-          path: dist/
-          if-no-files-found: error
+          name: CS2NetworkIntelligence-Windows-x64-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cs2-dist/assets/
           retention-days: 21
+          if-no-files-found: error
+      - name: Confirm upload returned an artifact ID
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+        run: |
+          if ($env:ARTIFACT_ID -cnotmatch '^[1-9][0-9]*$') { throw 'No artifact ID returned' }
+          "Verified Windows x64 package. Artifact ID $env:ARTIFACT_ID" >> $env:GITHUB_STEP_SUMMARY

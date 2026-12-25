@@ -2,7 +2,7 @@
 
 ## Delivery status
 
-* Source only at the owner's request. No Cargo dependency resolution, compilation, Clippy, unit test execution, GUI launch, Windows integration run, installer, binary ZIP, Actions run or release has been verified. The first CI run must generate Cargo.lock. The Rust formatter is not a type checker.
+* GitHub Windows build #3 for 198e3fa passed the Rust checks, release build and headless startup test with the committed Cargo.lock. This predates the revised workflows. Hosted verification of those changes, an interactive Windows session, a clean-machine test and a tagged publication remain outstanding.
 * Static reference review covered selected source paths, manifests and test inventories. It did not exhaustively read every reference file or execute the three tools.
 * A live HTTP query confirmed CS2 revision 1797464577 and the observed IPv4 format. Application discovery and offline recovery are untested. The ipv6 input field is defensive and has only synthetic coverage. No geographical database is bundled. Exact-label matching can miss many countries. Region means Steam pop code. Codes and descriptions can change.
 * The native bindings, eframe rendering, clean Windows runtime dependencies and GitHub release permissions require validation. No project signing, installer, license bundle or code signing certificate is included.
