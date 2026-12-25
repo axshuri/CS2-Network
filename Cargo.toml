@@ -13,6 +13,7 @@ name = "CS2NetworkIntelligence"
 path = "src/main.rs"
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
 anyhow = "1"
 chrono = "0.4"
 csv = "1"

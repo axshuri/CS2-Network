@@ -1,4 +1,11 @@
 use crate::{
+    activity_logger::{Logger, Viewer},
+    dashboard_components,
+    geoip_service::{Provider, Service},
+    progress_manager::{self as pm, Operation},
+    route_analyzer_ui, ui_theme as theme,
+};
+use crate::{
     compare,
     discovery::{self, Endpoint},
     dns::{self, Profile, Transport},
@@ -9,7 +16,6 @@ use crate::{
 };
 use anyhow::{ensure, Context, Result};
 use eframe::egui::{self, Color32, RichText, Ui};
-use egui_plot::{Plot, Points};
 use rusqlite::Connection;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -17,26 +23,38 @@ use std::{
     sync::mpsc::{self, Receiver},
     time::Duration,
 };
-const PAGES: [&str; 8] = [
+const PAGES: [&str; 9] = [
     "Dashboard",
-    "Server explorer",
-    "Route analyzer",
-    "DNS lab",
-    "Route comparison",
-    "Server picker",
-    "Test history",
+    "Server Explorer",
+    "Route Analyzer",
+    "DNS Lab",
+    "Route Comparison",
+    "Firewall Manager",
+    "Test History",
     "Settings",
+    "Activity Logs",
 ];
-const MINT: Color32 = Color32::from_rgb(77, 223, 191);
-const GOLD: Color32 = Color32::from_rgb(246, 180, 90);
+const GOLD: Color32 = theme::WARN;
 type Presets = BTreeMap<String, BTreeSet<String>>;
 enum Event {
-    Stored(i64),
-    Refresh(String),
+    Loaded(Vec<(i64, Report)>, Vec<Endpoint>, String),
+    Stored(i64, Report),
+    Exported(String),
+    Refresh(String, Vec<Endpoint>),
     Inventory(Vec<(Rule, String)>),
 }
 pub struct App {
     db: Connection,
+    log: Logger,
+    viewer: Viewer,
+    operation: Option<Operation>,
+    geo: Service,
+    retention: usize,
+    inspected: bool,
+    confirm_preset: Option<String>,
+    remove_profile: Option<usize>,
+    overwrite: bool,
+    confirm_retention: bool,
     page: usize,
     status: String,
     pending: Option<Receiver<Result<Event>>>,
@@ -65,14 +83,29 @@ pub struct App {
 impl App {
     pub fn new() -> Result<Self> {
         let db = store::open()?;
-        let reports = store::history(&db)?;
-        Ok(Self {
+        let reports: Vec<(i64, Report)> = vec![];
+        let retention = store::get(&db, "activity-limit")?.unwrap_or(1000);
+        let log = Logger::new(retention);
+        let mut app = Self {
+            geo: Service::new(
+                log.clone(),
+                store::get(&db, "geo-provider")?.unwrap_or_default(),
+            ),
+            log,
+            operation: None,
+            viewer: Viewer::default(),
+            retention,
+            inspected: false,
+            confirm_preset: None,
+            remove_profile: None,
+            overwrite: false,
+            confirm_retention: false,
             page: 0,
             status: "Ready · no live test in progress".into(),
             pending: None,
             dark: store::get(&db, "dark")?.unwrap_or(true),
-            rows: store::endpoints(&db)?,
-            latest: store::latest(&db)?,
+            rows: vec![],
+            latest: "Loading local data…".into(),
             search: String::new(),
             continent: "All".into(),
             family: 0,
@@ -92,18 +125,35 @@ impl App {
             left: (0, 0),
             right: (0, 0),
             delete: None,
-        })
+        };
+        app.job("History", &["Cache", "History"], false, || {
+            let c = store::open()?;
+            pm::stage("Cache", "Reading saved endpoints");
+            let rows = store::endpoints(&c)?;
+            let latest = store::latest(&c)?;
+            pm::stage("History", "Loading diagnostic history");
+            Ok(Event::Loaded(store::history(&c)?, rows, latest))
+        });
+        Ok(app)
     }
-    fn job(&mut self, task: impl FnOnce() -> Result<Event> + Send + 'static) {
+    fn job(
+        &mut self,
+        name: &str,
+        stages: &[&str],
+        cancel: bool,
+        task: impl FnOnce() -> Result<Event> + Send + 'static,
+    ) {
         if self.pending.is_some() {
             self.status = "Wait for the running job to finish".into();
             return;
         }
         let (tx, rx) = mpsc::channel();
         self.pending = Some(rx);
-        self.status = "Measuring…".into();
+        self.status = format!("{name} in progress");
+        let op = Operation::new(self.log.clone(), name, stages, cancel);
+        self.operation = Some(op.clone());
         std::thread::spawn(move || {
-            let _ = tx.send(task());
+            let _ = tx.send(op.run(task));
         });
     }
     fn poll(&mut self, ctx: &egui::Context) -> Result<()> {
@@ -115,20 +165,38 @@ impl App {
                 Err(_) => Err(anyhow::anyhow!("Worker stopped unexpectedly")),
             };
             self.pending = None;
+            self.operation = None;
             match result? {
-                Event::Stored(id) => {
-                    self.reports = store::history(&self.db)?;
+                Event::Loaded(reports, rows, latest) => {
+                    self.show = reports.first().map_or(0, |v| v.0);
+                    self.reports = reports;
+                    self.rows = rows;
+                    self.latest = latest;
+                    self.status = "Local data ready".into();
+                }
+                Event::Exported(path) => self.status = format!("Saved {path}"),
+                Event::Stored(id, r) => {
+                    for ip in r
+                        .routes
+                        .iter()
+                        .flat_map(|v| &v.hops)
+                        .flat_map(|h| h.addresses())
+                    {
+                        self.geo.enqueue(ip)
+                    }
+                    self.reports.insert(0, (id, r));
                     self.show = id;
                     self.status = format!("Saved test #{id}")
                 }
-                Event::Refresh(msg) => {
+                Event::Refresh(msg, rows) => {
                     self.latest = msg;
-                    self.rows = store::endpoints(&self.db)?;
+                    self.rows = rows;
                     self.status = "Steam configuration retrieved".into();
                     self.plan = None
                 }
                 Event::Inventory(v) => {
                     self.inventory = v;
+                    self.inspected = true;
                     self.status = format!(
                         "Rules inspected {} · connectivity inconclusive",
                         crate::now()
@@ -139,10 +207,25 @@ impl App {
         Ok(())
     }
     fn refresh(&mut self) {
-        self.job(|| {
-            let raw = discovery::fetch()?;
-            Ok(Event::Refresh(store::cache(&mut store::open()?, &raw)?))
-        })
+        self.job(
+            "SDR discovery",
+            &["Download", "Parse", "Database"],
+            true,
+            || {
+                pm::stage("Download", "Downloading Steam SDR configuration");
+                let raw = discovery::fetch()?;
+                let mut c = store::open()?;
+                pm::event(
+                    "SUCCESS",
+                    "Discovery",
+                    "Steam response received",
+                    "api.steampowered.com",
+                    &format!("{} bytes", raw.len()),
+                );
+                let message = store::cache(&mut c, &raw)?;
+                Ok(Event::Refresh(message, store::endpoints(&c)?))
+            },
+        )
     }
     fn dashboard(&mut self, ui: &mut Ui) {
         let countries = self
@@ -191,6 +274,12 @@ impl App {
             },
         );
         ui.label(status);
+        dashboard_components::context(
+            ui,
+            &self.reports,
+            self.inspected
+                .then(|| self.inventory.iter().filter(|v| v.1 == "Enabled").count()),
+        );
         ui.add_space(16.);
         ui.heading("Recent tests");
         for (id, r) in self.reports.iter().take(5) {
@@ -204,11 +293,12 @@ impl App {
         }
         if let Some(route) = self.reports.iter().flat_map(|v| &v.1.routes).next() {
             ui.separator();
-            route_view(ui, route)
+            route_analyzer_ui::draw(ui, route, &self.geo)
         }
     }
     fn explorer(&mut self, ui: &mut Ui) {
         ui.label(&self.latest);
+        ui.weak("Steam location labels are separate from approximate GeoIP data. Use Locate to request a public endpoint lookup.");
         ui.hyperlink(discovery::SOURCE);
         ui.horizontal_wrapped(|ui| {
             if ui.button("Refresh").clicked() {
@@ -271,6 +361,18 @@ impl App {
                             self.selected.insert(r.key());
                         } else {
                             self.selected.remove(&r.key());
+                        }
+                    }
+                    if crate::ip_classifier::classify(r.ip).eligible()
+                        && self.geo.provider != Provider::Off
+                    {
+                        if ui.small_button("Locate").clicked() {
+                            self.geo.enqueue(r.ip);
+                        }
+                        if let Some(Ok(m)) = self.geo.results.get(&r.ip) {
+                            ui.label(format!("~ {} {} {}", m.country, m.region, m.network.asn));
+                        } else if self.geo.results.contains_key(&r.ip) {
+                            ui.weak(self.geo.status(r.ip));
                         }
                     }
                     if ui.button("Trace").clicked() {
@@ -373,7 +475,7 @@ impl App {
                             && r.ports.is_some_and(|[a, b]| (a..=b).contains(&c.port))),
                 "Select a port within this relay's SDR interval"
             );
-            self.job(move || {
+            self.job("Route Analyzer", &["Route", "Save"], true, move || {
                 let mut r = Report {
                     time: crate::now(),
                     title: format!("{:?} · {ip}", c.mode),
@@ -391,7 +493,7 @@ impl App {
             ui.label("Hostname");
             ui.text_edit_singleline(&mut self.host);
         });
-        let mut remove = None;
+        let mut remove = self.remove_profile;
         for (i, p) in self.profiles.iter_mut().enumerate() {
             ui.push_id(i, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -432,8 +534,18 @@ impl App {
             });
         }
         if let Some(i) = remove {
-            self.profiles.remove(i);
+            if ui
+                .button(format!("Confirm removal of {}", self.profiles[i].name))
+                .clicked()
+            {
+                self.profiles.remove(i);
+                remove = None;
+            }
+            if ui.small_button("Cancel removal").clicked() {
+                remove = None
+            }
         }
+        self.remove_profile = remove;
         if ui.button("+ Resolver").clicked() {
             self.profiles.push(Profile {
                 name: format!("Custom {}", self.profiles.len()),
@@ -465,44 +577,59 @@ impl App {
                     "Use unique profile names"
                 )
             }
-            self.job(move || {
-                let mut r = Report {
-                    time: crate::now(),
-                    title: format!("DNS · {host}"),
-                    ..Default::default()
-                };
-                r.dns = dns::bench(&host, &profiles, c.count, c.timeout)?;
-                let (_, ips, varies) = dns::comparison(&r.dns);
-                if trace && varies {
-                    if ips.len() > 8 {
-                        r.notes.push("Over 8 addresses. Trace individually.".into())
-                    } else {
-                        for ip in ips {
-                            match route::run(ip, c.clone()) {
-                                Ok(v) => r.routes.push(v),
-                                Err(e) => r.notes.push(e.to_string()),
+            self.job(
+                "DNS Lab",
+                if trace {
+                    &["DNS", "Compare", "Route", "Save"]
+                } else {
+                    &["DNS", "Compare", "Save"]
+                },
+                true,
+                move || {
+                    let mut r = Report {
+                        time: crate::now(),
+                        title: format!("DNS · {host}"),
+                        ..Default::default()
+                    };
+                    r.dns = dns::bench(&host, &profiles, c.count, c.timeout)?;
+                    pm::checkpoint()?;
+                    pm::stage("Compare", "Comparing address sets by round");
+                    let (message, ips, varies) = dns::comparison(&r.dns);
+                    pm::event("INFO", "DNS", &message, &host, "");
+                    if trace && varies {
+                        if ips.len() > 8 {
+                            r.notes.push("Over 8 addresses. Trace individually.".into())
+                        } else {
+                            for ip in ips {
+                                match route::run(ip, c.clone()) {
+                                    Ok(v) => r.routes.push(v),
+                                    Err(e) => r.notes.push(e.to_string()),
+                                }
                             }
                         }
+                    } else if trace {
+                        r.notes
+                            .push("No confirmed address difference to trace.".into())
                     }
-                } else if trace {
-                    r.notes
-                        .push("No confirmed address difference to trace.".into())
-                }
-                persist(r)
-            });
+                    persist(r)
+                },
+            );
         }
         self.current(ui)
     }
     fn current(&mut self, ui: &mut Ui) -> Result<()> {
+        let mut export_job = None;
         if let Some((id, r)) = self.reports.iter().find(|v| v.0 == self.show) {
             ui.separator();
             ui.heading(format!("#{id}   {}", r.title));
             ui.weak(&r.time);
-            for kind in ["csv", "json", "md", "html"] {
-                if ui.small_button(format!("Export {kind}")).clicked() {
-                    self.status = format!("Saved {}", export::write(r, kind)?.display())
+            ui.horizontal_wrapped(|ui| {
+                for kind in ["csv", "json", "md", "html"] {
+                    if ui.small_button(format!("Export {kind}")).clicked() {
+                        export_job = Some((*id, kind))
+                    }
                 }
-            }
+            });
             for n in &r.notes {
                 ui.label(n);
             }
@@ -532,12 +659,29 @@ impl App {
                 }
             }
             for (i, v) in r.routes.iter().enumerate() {
-                ui.push_id(i, |ui| route_view(ui, v));
+                ui.push_id(i, |ui| route_analyzer_ui::draw(ui, v, &self.geo));
             }
+        }
+        if let Some((id, kind)) = export_job {
+            self.job("Report export", &["Load", "Write"], false, move || {
+                pm::stage("Load", "Reading report");
+                let raw: String =
+                    store::open()?
+                        .query_row("SELECT body FROM history WHERE id=?", [id], |r| r.get(0))?;
+                pm::stage("Write", &format!("Writing {kind}"));
+                Ok(Event::Exported(
+                    export::write(&serde_json::from_str(&raw)?, kind)?
+                        .display()
+                        .to_string(),
+                ))
+            });
         }
         Ok(())
     }
     fn history(&mut self, ui: &mut Ui) -> Result<()> {
+        if self.reports.is_empty() {
+            ui.weak("Saved reports will appear here after a diagnostic or DNS benchmark.");
+        }
         for (id, r) in &self.reports {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -547,7 +691,15 @@ impl App {
                     )
                     .clicked()
                 {
-                    self.show = *id
+                    self.show = *id;
+                    for ip in r
+                        .routes
+                        .iter()
+                        .flat_map(|v| &v.hops)
+                        .flat_map(|h| h.addresses())
+                    {
+                        self.geo.enqueue(ip)
+                    }
                 }
                 if ui.small_button("Delete").clicked() {
                     self.delete = Some(*id)
@@ -558,6 +710,8 @@ impl App {
             if ui.button(format!("Confirm deletion of #{id}")).clicked() {
                 self.db.execute("DELETE FROM history WHERE id=?", [id])?;
                 self.reports.retain(|v| v.0 != id);
+                self.status = format!("Deleted report #{id}");
+                self.log.emit("ui", "INFO", "History", &self.status, "", "");
                 self.delete = None;
             }
             if ui.button("Cancel").clicked() {
@@ -568,6 +722,15 @@ impl App {
     }
     fn comparisons(&mut self, ui: &mut Ui) {
         ui.label("Choose two saved measurements. Differences describe observations only.");
+        if self
+            .reports
+            .iter()
+            .map(|(_, r)| r.routes.len())
+            .sum::<usize>()
+            < 2
+        {
+            ui.weak("Run two route measurements to compare their observed hops.");
+        }
         let mut a = None;
         let mut b = None;
         for (id, r) in &self.reports {
@@ -605,20 +768,36 @@ impl App {
             if ui.button("Select regions and countries").clicked() {
                 self.page = 1
             }
-            ui.text_edit_singleline(&mut self.preset);
+            if ui.text_edit_singleline(&mut self.preset).changed() {
+                self.overwrite = false;
+            }
         });
-        if ui.button("Save selection").clicked() {
-            ensure!(!self.preset.trim().is_empty(), "Name the profile first");
-            self.presets
-                .insert(self.preset.clone(), self.selected.clone());
-            store::set(&self.db, "presets", &self.presets)?;
+        if ui
+            .button(if self.overwrite {
+                "Confirm preset replacement"
+            } else {
+                "Save selection"
+            })
+            .clicked()
+        {
+            if self.presets.contains_key(&self.preset) && !self.overwrite {
+                self.overwrite = true;
+            } else {
+                self.overwrite = false;
+                ensure!(!self.preset.trim().is_empty(), "Name the profile first");
+                self.presets
+                    .insert(self.preset.clone(), self.selected.clone());
+                store::set(&self.db, "presets", &self.presets)?;
+                self.status = "Selection saved".into();
+            }
         }
-        let mut forget = None;
+        let mut forget = self.confirm_preset.clone();
         for (name, keys) in &self.presets {
             ui.horizontal(|ui| {
                 if ui.button(format!("Load {name}")).clicked() {
                     self.selected = keys.clone();
-                    self.preset = name.clone()
+                    self.preset = name.clone();
+                    self.overwrite = false;
                 }
                 if ui.small_button("Delete preset").clicked() {
                     forget = Some(name.clone())
@@ -626,14 +805,26 @@ impl App {
             });
         }
         if let Some(name) = forget {
-            self.presets.remove(&name);
-            store::set(&self.db, "presets", &self.presets)?;
+            if ui.button(format!("Confirm deleting {name}")).clicked() {
+                self.presets.remove(&name);
+                self.confirm_preset = None;
+                store::set(&self.db, "presets", &self.presets)?;
+                self.status = "Preset deleted".into();
+            } else {
+                self.confirm_preset = Some(name);
+            }
+            if ui.button("Keep preset").clicked() {
+                self.confirm_preset = None;
+            }
         }
         ui.separator();
         ui.heading("Windows Firewall");
         ui.label("Rules apply to outbound UDP for all programs. Inspection reads the local inventory against Windows. Refresh after elevation. Reachability remains inconclusive.");
         if ui.button("Inspect Windows rules").clicked() {
-            self.job(|| Ok(Event::Inventory(firewall::inspect(&store::open()?)?)))
+            self.job("Firewall", &["Inspect"], true, || {
+                pm::stage("Inspect", "Reading Windows Firewall inventory");
+                Ok(Event::Inventory(firewall::inspect(&store::open()?)?))
+            })
         }
         let chosen: Vec<_> = self
             .rows
@@ -686,9 +877,24 @@ impl App {
                 ui.monospace(p.preview());
             });
             if ui.button("Confirm and request elevation").clicked() {
-                firewall::request(&self.db, &p)?;
-                self.status =
-                    "Waiting for elevated helper. Inspect rules again after it completes.".into();
+                ensure!(
+                    self.pending.is_none(),
+                    "Wait for the running operation to finish"
+                );
+                let plan = p.clone();
+                self.inspected = false;
+                self.job(
+                    "Firewall",
+                    &["Confirm", "Apply", "Verify"],
+                    false,
+                    move || {
+                        pm::stage("Confirm", "Waiting for UAC and user confirmation");
+                        let c = store::open()?;
+                        firewall::request(&c, &plan)?;
+                        pm::stage("Verify", "Re-reading Windows Firewall inventory");
+                        Ok(Event::Inventory(firewall::inspect(&c)?))
+                    },
+                );
                 self.plan = None
             }
             if ui.button("Cancel preview").clicked() {
@@ -735,7 +941,52 @@ impl App {
             4 => self.comparisons(ui),
             5 => self.picker(ui)?,
             6 => self.history(ui)?,
+            8 => {
+                if let Some((rows, json)) = self.viewer.draw(ui, &self.log) {
+                    self.job("Activity export", &["Write"], false, move || {
+                        pm::stage("Write", "Exporting visible activity");
+                        let ext = if json { "json" } else { "txt" };
+                        let path = crate::folder()?
+                            .join(format!("activity-{}.{ext}", uuid::Uuid::new_v4()));
+                        std::fs::write(&path, crate::activity_logger::render(&rows, json)?)?;
+                        Ok(Event::Exported(path.display().to_string()))
+                    });
+                }
+            }
             _ => {
+                theme::section(ui, "Network metadata");
+                ui.label("Automatic enrichment sends public responder IPs to the selected provider. FlagCDN receives only the ISO code in the request path. Locations are approximate.");
+                let mut provider = self.geo.provider;
+                ui.horizontal_wrapped(|ui| {
+                    for p in [Provider::Off, Provider::IpWho, Provider::IpApi] {
+                        ui.selectable_value(&mut provider, p, p.label());
+                    }
+                });
+                if provider != self.geo.provider {
+                    store::set(&self.db, "geo-provider", &provider)?;
+                    self.geo.reset(provider);
+                    self.status = "GeoIP preference saved".into();
+                }
+                theme::section(ui, "Activity retention");
+                ui.horizontal(|ui| {
+                    ui.label("Saved activity events");
+                    ui.add(egui::DragValue::new(&mut self.retention).range(100..=10000));
+                });
+                if ui.button("Change retention").clicked() {
+                    self.confirm_retention = true
+                }
+                if self.confirm_retention && ui.button("Cancel retention change").clicked() {
+                    self.confirm_retention = false;
+                }
+                if self.confirm_retention && ui.button("Confirm and prune older activity").clicked()
+                {
+                    self.confirm_retention = false;
+                    store::set(&self.db, "activity-limit", &self.retention)?;
+                    self.log.retention(self.retention);
+                    self.status = "Activity retention saved".into()
+                }
+                ui.weak("Debug messages remain in memory. The firewall audit is separate.");
+                theme::section(ui, "Appearance and diagnostics");
                 if ui.checkbox(&mut self.dark, "Dark theme").changed() {
                     store::set(&self.db, "dark", &self.dark)?
                 }
@@ -755,7 +1006,9 @@ impl App {
     }
 }
 fn persist(r: Report) -> Result<Event> {
-    Ok(Event::Stored(store::save(&store::open()?, &r)?))
+    pm::commit()?;
+    pm::stage("Save", "Saving measurements");
+    Ok(Event::Stored(store::save(&store::open()?, &r)?, r))
 }
 fn controls(ui: &mut Ui, c: &mut Config) {
     ui.horizontal_wrapped(|ui| {
@@ -768,142 +1021,217 @@ fn controls(ui: &mut Ui, c: &mut Config) {
         ui.checkbox(&mut c.reverse, "Reverse DNS");
     });
 }
-fn route_view(ui: &mut Ui, r: &Route) {
-    ui.label(&r.interface);
-    ui.strong(r.summary());
-    ui.weak("Missing replies at a hop can reflect filtering. Only destination replies establish delivery.");
-    let points: Vec<[f64; 2]> = r
-        .hops
-        .iter()
-        .filter_map(|h| h.stats().map(|s| [h.ttl as f64, s.avg]))
-        .collect();
-    if !points.is_empty() {
-        Plot::new("hop-rtt")
-            .height(174.)
-            .include_y(0.)
-            .x_axis_label("Probe TTL")
-            .y_axis_label("Mean ms")
-            .show(ui, |p| p.points(Points::new(points).color(MINT).radius(4.)));
-    }
-    egui::Grid::new("hops")
-        .striped(true)
-        .spacing([16., 8.])
-        .show(ui, |ui| {
-            for name in [
-                "TTL",
-                "Observed addresses",
-                "Replies",
-                "Min / avg / max ms",
-                "Missing",
-            ] {
-                ui.strong(name);
-            }
-            ui.end_row();
-            for h in &r.hops {
-                ui.monospace(h.ttl.to_string());
-                ui.monospace(
-                    h.addresses()
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                )
-                .on_hover_text(h.names.join("\n"));
-                let stats = h.stats();
-                ui.label(format!(
-                    "{}/{}",
-                    stats.as_ref().map_or(0, |s| s.count),
-                    h.samples.len()
-                ));
-                ui.monospace(stats.map_or("Unavailable".into(), |s| {
-                    format!("{:.1} / {:.1} / {:.1}", s.min, s.avg, s.max)
-                }));
-                let warning = h.missing() > 0.
-                    && r.hops
-                        .iter()
-                        .any(|v| v.ttl > h.ttl && v.missing() < h.missing());
-                ui.colored_label(
-                    if warning {
-                        GOLD
-                    } else {
-                        ui.visuals().text_color()
-                    },
-                    format!(
-                        "{:.0}% {}",
-                        h.missing(),
-                        if warning {
-                            "possible filtering / rate limit"
-                        } else {
-                            ""
-                        }
-                    ),
-                )
-                .on_hover_text(
-                    h.samples
-                        .iter()
-                        .map(|s| s.status.clone())
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                );
-                ui.end_row();
-            }
-        });
-}
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        theme::apply(ctx, self.dark);
         if let Err(e) = self.poll(ctx) {
-            self.status = format!("Error · {e:#}")
+            self.status = format!("Operation stopped · {e:#}");
         }
-        let mut look = if self.dark {
-            egui::Visuals::dark()
-        } else {
-            egui::Visuals::light()
-        };
-        if self.dark {
-            look.panel_fill = Color32::from_rgb(16, 23, 32);
-            look.selection.bg_fill = Color32::from_rgb(22, 87, 84);
-            look.hyperlink_color = MINT;
+        if let Some(op) = &self.operation {
+            for ip in op.addresses() {
+                self.geo.enqueue(ip)
+            }
         }
-        ctx.set_visuals(look);
-        egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if self.pending.is_some() {
-                    ui.spinner();
-                }
-                ui.label(&self.status);
-            });
-        });
-        egui::SidePanel::left("nav")
-            .default_width(188.)
+        self.geo.poll(ctx);
+        egui::SidePanel::left("primary-navigation")
+            .exact_width(if ctx.screen_rect().width() < 1200. {
+                186.
+            } else {
+                230.
+            })
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(ctx.style().visuals.panel_fill)
+                    .inner_margin(14),
+            )
             .show(ctx, |ui| {
-                ui.add_space(18.);
-                ui.label(
-                    RichText::new("CS2  /  NET")
-                        .size(23.)
-                        .strong()
-                        .color(if self.dark { MINT } else { Color32::DARK_GREEN }),
-                );
-                ui.weak("Network Intelligence");
-                ui.add_space(32.);
-                for (i, label) in PAGES.iter().enumerate() {
-                    ui.add_space(5.);
-                    ui.selectable_value(&mut self.page, i, format!("{:02}   {label}", i + 1));
-                }
-            });
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(16.);
-            ui.heading(RichText::new(PAGES[self.page]).size(28.));
-            ui.add_space(14.);
-            ui.spacing_mut().item_spacing = egui::vec2(10., 9.);
-            egui::ScrollArea::both()
-                .id_salt(self.page)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.set_max_width(ui.available_width().max(620.));
-                    if let Err(e) = self.page(ui) {
-                        self.status = format!("Error · {e:#}")
+                ui.add_space(10.);
+                ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 8, theme::PRIMARY);
+                    for (i, h) in [7., 13., 20.].iter().enumerate() {
+                        let pos = rect.left_bottom() + egui::vec2(9. + 6. * i as f32, -7.);
+                        ui.painter().line_segment(
+                            [pos, pos - egui::vec2(0., *h)],
+                            egui::Stroke::new(3., theme::TEXT),
+                        );
                     }
+                    ui.vertical(|ui| {
+                        ui.strong("CS2 Network");
+                        ui.small("Intelligence");
+                    });
                 });
-        });
+                ui.add_space(18.);
+                egui::ScrollArea::vertical()
+                    .id_salt("navigation")
+                    .show(ui, |ui| {
+                        for (i, index) in [0usize, 1, 2, 3, 4, 5, 8, 6, 7].into_iter().enumerate() {
+                            if i == 0 || i == 5 || i == 8 {
+                                ui.add_space(8.);
+                                ui.colored_label(
+                                    theme::SECONDARY,
+                                    ["MONITOR", "MANAGE", "SYSTEM"][if i == 0 {
+                                        0
+                                    } else if i == 5 {
+                                        1
+                                    } else {
+                                        2
+                                    }],
+                                );
+                            }
+                            let label =
+                                RichText::new(format!("{:02}   {}", i + 1, PAGES[index])).size(14.);
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 36.],
+                                    egui::Button::new(label)
+                                        .selected(self.page == index)
+                                        .frame(self.page == index),
+                                )
+                                .clicked()
+                            {
+                                self.page = index
+                            }
+                        }
+                    });
+            });
+        egui::TopBottomPanel::top("workspace-header")
+            .exact_height(58.)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(14.);
+                    ui.heading(PAGES[self.page]);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(14.);
+                        if ui.small_button("Settings").clicked() {
+                            self.page = 7
+                        }
+                        ui.weak(format!("GeoIP · {}", self.geo.provider.label()));
+                        ui.separator();
+                        ui.colored_label(
+                            if self.pending.is_some() || self.geo.active.is_some() {
+                                theme::severity("INFO")
+                            } else {
+                                theme::SECONDARY
+                            },
+                            if self.pending.is_some() || self.geo.active.is_some() {
+                                "Working"
+                            } else {
+                                "Idle"
+                            },
+                        );
+                    });
+                });
+            });
+        egui::TopBottomPanel::bottom("operation-status")
+            .max_height(ctx.screen_rect().height() * 0.39)
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("active-ops")
+                    .max_height(ctx.screen_rect().height() * 0.36)
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .small_button(if self.viewer.open {
+                                    "− Activity"
+                                } else {
+                                    "+ Activity"
+                                })
+                                .clicked()
+                            {
+                                self.viewer.open = !self.viewer.open
+                            }
+                            if ui.link("Open logs").clicked() {
+                                self.page = 8
+                            }
+                            ui.separator();
+                            ui.label(&self.status);
+                        });
+                        for op in self.operation.iter().chain(self.geo.active.iter()) {
+                            op.draw(ui, self.viewer.open)
+                        }
+                        if self.viewer.open || self.operation.is_some() || self.geo.active.is_some()
+                        {
+                            for row in self
+                                .log
+                                .recent(4)
+                                .into_iter()
+                                .filter(|r| r.severity != "DEBUG")
+                                .take(if self.viewer.open { 3 } else { 1 })
+                            {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.colored_label(theme::severity(&row.severity), &row.severity);
+                                    ui.monospace(&row.timestamp);
+                                    ui.label(format!(
+                                        "{} · {} {}",
+                                        row.module, row.description, row.target
+                                    ));
+                                });
+                            }
+                        }
+                    });
+            });
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().inner_margin(24).fill(if self.dark {
+                theme::BG
+            } else {
+                ctx.style().visuals.window_fill
+            }))
+            .show(ctx, |ui| {
+                egui::ScrollArea::both()
+                    .id_salt(self.page)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().max(540.));
+                        if let Err(e) = self.page(ui) {
+                            let message = format!("{e:#}");
+                            if self.status != message {
+                                self.log
+                                    .emit("ui", "ERROR", PAGES[self.page], &message, "", "");
+                                self.status = message;
+                            }
+                        }
+                    });
+            });
     }
+}
+// Headless egui smoke check for the packaged Windows binary. No external probes or policy edits.
+pub fn startup_check() -> Result<()> {
+    let mut app = App::new()?;
+    let ctx = egui::Context::default();
+    let start = std::time::Instant::now();
+    while app.pending.is_some() {
+        app.poll(&ctx)?;
+        ensure!(
+            start.elapsed() < Duration::from_secs(30),
+            "Startup read timed out"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for page in 0..PAGES.len() {
+        app.page = page;
+        let mut result = Ok(());
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280., 720.),
+            )),
+            ..Default::default()
+        };
+        let frame = ctx.run(input, |ctx| {
+            theme::apply(ctx, true);
+            egui::CentralPanel::default().show(ctx, |ui| {
+                result = app.page(ui);
+            });
+        });
+        result?;
+        ensure!(
+            !frame.shapes.is_empty(),
+            "No frame output for {}",
+            PAGES[page]
+        );
+    }
+    Ok(())
 }

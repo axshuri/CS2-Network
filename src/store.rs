@@ -53,13 +53,26 @@ pub fn latest(c: &Connection) -> Result<String> {
     Ok(c.query_row("SELECT seen||' · revision '||revision||' · '||changes FROM snapshots ORDER BY id DESC LIMIT 1",[],|r|r.get(0)).optional()?.unwrap_or_else(||"Refresh to discover relays".into()))
 }
 pub fn cache(c: &mut Connection, raw: &[u8]) -> Result<String> {
+    crate::progress_manager::checkpoint()?;
+    crate::progress_manager::stage("Parse", "Parsing relay addresses and location labels");
     let (revision, rows) = discovery::parse(raw)?;
+    let total = rows.len();
+    crate::progress_manager::event(
+        "SUCCESS",
+        "Discovery",
+        &format!("{total} endpoints identified"),
+        "",
+        &revision,
+    );
+    crate::progress_manager::stage("Database", "Updating endpoint cache");
     let seen = crate::now();
     let tx = c.transaction()?;
     let mut old: BTreeMap<_, _> = endpoints(&tx)?.into_iter().map(|r| (r.key(), r)).collect();
     let (mut added, mut edited) = (0, 0);
     tx.execute("DELETE FROM endpoints", [])?;
-    for r in rows {
+    for (i, r) in rows.into_iter().enumerate() {
+        crate::progress_manager::checkpoint()?;
+        crate::progress_manager::update("Writing endpoint rows", Some((i, total)));
         match old.remove(&r.key()) {
             None => added += 1,
             Some(p) if p != r => edited += 1,
@@ -83,6 +96,7 @@ pub fn cache(c: &mut Connection, raw: &[u8]) -> Result<String> {
         "INSERT INTO snapshots(seen,revision,source,raw,changes) VALUES(?,?,?,?,?)",
         params![seen, revision, discovery::SOURCE, raw, changes],
     )?;
+    crate::progress_manager::commit()?;
     tx.commit()?;
     latest(c)
 }
@@ -94,13 +108,16 @@ pub fn save(c: &Connection, r: &Report) -> Result<i64> {
     Ok(c.last_insert_rowid())
 }
 pub fn history(c: &Connection) -> Result<Vec<(i64, Report)>> {
+    let total: usize = c.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))?;
     let mut stmt = c.prepare("SELECT id,body FROM history ORDER BY id DESC")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-    rows.map(|item| {
-        let (id, v) = item?;
-        Ok((id, serde_json::from_str(&v)?))
-    })
-    .collect()
+    rows.enumerate()
+        .map(|(i, item)| {
+            crate::progress_manager::update("Reading saved measurements", Some((i, total)));
+            let (id, v) = item?;
+            Ok((id, serde_json::from_str(&v)?))
+        })
+        .collect()
 }
 #[cfg(test)]
 mod tests {

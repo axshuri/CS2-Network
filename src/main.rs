@@ -1,12 +1,20 @@
 #![windows_subsystem = "windows"]
+mod activity_logger;
+mod asn_lookup;
 mod compare;
+mod dashboard_components;
 mod discovery;
 mod dns;
 mod export;
 mod firewall;
+mod geoip_service;
+mod ip_classifier;
+mod progress_manager;
 mod route;
+mod route_analyzer_ui;
 mod store;
 mod ui;
+mod ui_theme;
 use anyhow::{Context, Result};
 use std::path::PathBuf;
 fn folder() -> Result<PathBuf> {
@@ -35,7 +43,11 @@ fn alert(text: &str) {
 }
 fn start() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--firewall") {
+    let mode = args.next();
+    if mode.as_deref() == Some("--startup-check") {
+        return ui::startup_check();
+    }
+    if mode.as_deref() == Some("--firewall") {
         firewall::elevated(&args.next().context("Missing plan ID")?)?;
         alert("Operation complete. Inspect the rule inventory again. Connectivity remains inconclusive.");
         return Ok(());
@@ -56,7 +68,9 @@ fn start() -> Result<()> {
 }
 fn main() {
     if let Err(e) = start() {
-        alert(&format!("{e:#}"));
+        if !std::env::args().any(|a| a == "--startup-check") {
+            alert(&format!("{e:#}"));
+        }
         std::process::exit(1)
     }
 }

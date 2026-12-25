@@ -209,12 +209,31 @@ pub fn bench(
     );
     Name::from_ascii(host)?;
     let mut out = vec![];
+    let total = count as usize
+        * profiles
+            .iter()
+            .filter(|p| p.enabled)
+            .map(|p| {
+                if p.protocol == Transport::System {
+                    1usize
+                } else {
+                    2
+                }
+            })
+            .sum::<usize>();
+    crate::progress_manager::stage("DNS", "Querying selected resolvers");
     for round in 1..=count {
         for p in profiles.iter().filter(|p| p.enabled) {
             for kind in [RecordType::A, RecordType::AAAA] {
+                crate::progress_manager::checkpoint()?;
+                crate::progress_manager::update(
+                    &format!("{host} · {} · round {round}", p.name),
+                    Some((out.len(), total)),
+                );
                 let time = crate::now();
                 let start = Instant::now();
                 let result = query(p, host, kind, Duration::from_millis(timeout.into()));
+                let elapsed = start.elapsed().as_secs_f64() * 1000.;
                 let timed_out = result.as_ref().err().is_some_and(|e| {
                     e.downcast_ref::<std::io::Error>().is_some_and(|io| {
                         matches!(
@@ -226,6 +245,19 @@ pub fn bench(
                         .is_some_and(|r| r.is_timeout())
                 });
                 let error = result.as_ref().err().map(|e| e.to_string());
+                crate::progress_manager::event(
+                    if error.is_some() { "WARNING" } else { "DEBUG" },
+                    "DNS",
+                    &format!("{:?} query · round {round}", p.protocol),
+                    host,
+                    &format!(
+                        "{} · {:?} · {} ms · {}",
+                        p.name,
+                        kind,
+                        start.elapsed().as_millis(),
+                        error.as_deref().unwrap_or("response")
+                    ),
+                );
                 out.push(Observation {
                     profile: p.clone(),
                     time,
@@ -237,7 +269,7 @@ pub fn bench(
                     },
                     round,
                     timeout,
-                    elapsed: start.elapsed().as_secs_f64() * 1000.,
+                    elapsed,
                     answers: result.unwrap_or_default(),
                     error,
                     timed_out,
@@ -249,6 +281,7 @@ pub fn bench(
         }
     }
     ensure!(!out.is_empty(), "Select a resolver");
+    crate::progress_manager::update("Queries complete", Some((out.len(), total)));
     Ok(out)
 }
 pub fn provider_stats(rows: &[Observation]) -> Vec<String> {

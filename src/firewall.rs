@@ -140,9 +140,16 @@ fn lookup(rules: &INetFwRules, r: &Rule) -> Result<Option<INetFwRule>> {
 }
 pub fn inspect(c: &Connection) -> Result<Vec<(Rule, String)>> {
     let (_guard, rules) = connect()?;
-    inventory(c)?
-        .into_iter()
-        .map(|r| {
+    let list = inventory(c)?;
+    let total = list.len();
+    list.into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            crate::progress_manager::checkpoint()?;
+            crate::progress_manager::update(
+                &format!("Inspecting {}", r.endpoint.ip),
+                Some((i, total)),
+            );
             let status = match lookup(&rules, &r) {
                 Ok(Some(v)) => {
                     if unsafe { v.Enabled()? }.as_bool() {
@@ -241,9 +248,55 @@ pub fn request(c: &Connection, p: &Plan) -> Result<()> {
         c.execute("DELETE FROM preferences WHERE key=?", [&id])?;
         anyhow::bail!("Elevation canceled or unavailable")
     }
+    let key = format!("fw-progress-{id}");
+    let started = std::time::Instant::now();
+    let mut last = 0;
+    let mut applying = false;
+    loop {
+        if let Some((count, state)) = store::get::<(usize, String)>(c, &key)? {
+            if !applying {
+                crate::progress_manager::stage("Apply", "Processing firewall plan");
+                applying = true;
+            }
+            crate::progress_manager::update("Rules processed", Some((count, p.rules.len())));
+            if count > last {
+                crate::progress_manager::event(
+                    "INFO",
+                    "Firewall",
+                    &format!("{count} rules processed"),
+                    "",
+                    "See separate audit for readback",
+                );
+                last = count;
+            }
+            if state != "running" {
+                c.execute("DELETE FROM preferences WHERE key=?", [&key])?;
+                ensure!(state == "ok", "{state}");
+                break;
+            }
+        }
+        ensure!(
+            started.elapsed().as_secs() < 900,
+            "Helper status unavailable. Inspect inventory before retrying."
+        );
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     Ok(())
 }
 pub fn elevated(id: &str) -> Result<()> {
+    uuid::Uuid::parse_str(id)?;
+    let result = apply_plan(id);
+    let status = match &result {
+        Ok(_) => "ok".to_string(),
+        Err(e) => format!("{e:#}"),
+    };
+    let c = store::open()?;
+    let key = format!("fw-progress-{id}");
+    let count = store::get::<(usize, String)>(&c, &key)?.map_or(0, |v| v.0);
+    store::set(&c, &key, &(count, status))?;
+    result
+}
+fn apply_plan(id: &str) -> Result<()> {
     uuid::Uuid::parse_str(id)?;
     let c = store::open()?;
     let plan: Plan = store::get(&c, id)?.context("No pending plan for this Windows user")?;
@@ -282,11 +335,14 @@ pub fn elevated(id: &str) -> Result<()> {
         )
     } != IDYES
     {
-        return audit(&c, "Canceled by user");
+        audit(&c, "Canceled by user")?;
+        anyhow::bail!("Firewall operation canceled by user");
     }
     let (_guard, rules) = connect()?;
     let mut failures = 0;
-    for r in &plan.rules {
+    let key = format!("fw-progress-{id}");
+    store::set(&c, &key, &(0usize, "running"))?;
+    for (i, r) in plan.rules.iter().enumerate() {
         audit(&c, &format!("Begin {:?} {}", plan.action, r.id))?;
         let result = change(&c, &rules, r, plan.action);
         audit(
@@ -296,6 +352,7 @@ pub fn elevated(id: &str) -> Result<()> {
                 plan.action, r.id
             ),
         )?;
+        store::set(&c, &key, &(i + 1, "running"))?;
         if result.is_err() {
             failures += 1
         }

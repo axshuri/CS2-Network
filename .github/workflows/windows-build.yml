@@ -41,20 +41,24 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets
+        run: cargo clippy --locked --workspace --all-targets
       - name: Unit tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Check
-        run: cargo check --workspace
+        run: cargo check --locked --workspace
       - name: Release build
-        run: cargo build --release --target x86_64-pc-windows-msvc
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
       - name: Package portable build
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force dist/portable | Out-Null
           Copy-Item target/x86_64-pc-windows-msvc/release/CS2NetworkIntelligence.exe dist/portable/
-          Copy-Item README.txt, USER_GUIDE.md, KNOWN_LIMITATIONS.md, Cargo.lock dist/portable/
+          Copy-Item README.txt, USER_GUIDE.md, KNOWN_LIMITATIONS.md, IMPLEMENTATION_STATUS.md, Cargo.lock dist/portable/
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'cs2-startup-check'
+          $probe = Start-Process -FilePath (Resolve-Path dist/portable/CS2NetworkIntelligence.exe).Path -ArgumentList '--startup-check' -WindowStyle Hidden -PassThru
+          if (-not $probe.WaitForExit(60000)) { throw 'Packaged executable startup check timed out' }
+          if ($probe.ExitCode -ne 0) { throw "Packaged executable startup failed with code $($probe.ExitCode)" }
           Push-Location dist/portable
           Get-ChildItem -File | Sort-Object Name | Get-FileHash -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |

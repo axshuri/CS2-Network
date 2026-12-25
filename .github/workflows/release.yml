@@ -25,6 +25,14 @@ jobs:
         with:
           name: CS2NetworkIntelligence-Windows-x64
           path: dist
+      - name: Verify the downloaded executable and archive
+        shell: pwsh
+        run: |
+          foreach ($line in Get-Content dist/SHA256SUMS.txt) {
+            $hash, $name = $line -split '  ', 2
+            $path = if ($name -eq 'CS2NetworkIntelligence.exe') { 'dist/portable/CS2NetworkIntelligence.exe' } else { 'dist/CS2NetworkIntelligence-Windows-x64.zip' }
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash) { throw "Checksum mismatch for $name" }
+          }
       - name: Publish tagged release
         env:
           GH_TOKEN: ${{ github.token }}

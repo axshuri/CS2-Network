@@ -59,6 +59,8 @@ pub struct Route {
     pub ip: IpAddr,
     pub config: Config,
     pub interface: String,
+    #[serde(default)]
+    pub gateway: Option<IpAddr>,
     pub hops: Vec<Hop>,
     pub duration_ms: u64,
     pub time: String,
@@ -161,7 +163,7 @@ fn address(a: SOCKADDR_INET) -> IpAddr {
         }
     }
 }
-fn local(ip: IpAddr) -> (String, SOCKADDR_INET) {
+fn local(ip: IpAddr) -> (String, SOCKADDR_INET, Option<IpAddr>) {
     let mut route = MIB_IPFORWARD_ROW2::default();
     let mut src = SOCKADDR_INET::default();
     let result = unsafe { GetBestRoute2(None, 0, None, &sockaddr(ip), 0, &mut route, &mut src) };
@@ -173,6 +175,7 @@ fn local(ip: IpAddr) -> (String, SOCKADDR_INET) {
             } else {
                 Ipv6Addr::UNSPECIFIED.into()
             }),
+            None,
         );
     }
     let gateway = address(route.NextHop);
@@ -188,6 +191,7 @@ fn local(ip: IpAddr) -> (String, SOCKADDR_INET) {
             }
         ),
         src,
+        (!gateway.is_unspecified()).then_some(gateway),
     )
 }
 fn empty() -> Sample {
@@ -338,7 +342,9 @@ pub fn run(ip: IpAddr, c: Config) -> Result<Route> {
     );
     let time = crate::now();
     let start = Instant::now();
-    let (interface, source) = local(ip);
+    crate::progress_manager::checkpoint()?;
+    crate::progress_manager::stage("Route", &format!("Measuring {:?} to {ip}", c.mode));
+    let (interface, source, gateway) = local(ip);
     let mut hops = Vec::new();
     let trace = matches!(c.mode, Mode::Trace | Mode::Udp);
     for step in 1..=if trace { c.hops } else { 1 } {
@@ -348,7 +354,16 @@ pub fn run(ip: IpAddr, c: Config) -> Result<Route> {
             samples: vec![],
             names: vec![],
         };
-        for _ in 0..c.count {
+        for attempt in 0..c.count {
+            crate::progress_manager::checkpoint()?;
+            crate::progress_manager::update(
+                &format!("{ip} · TTL {ttl} · attempt {}/{}", attempt + 1, c.count),
+                if trace {
+                    None
+                } else {
+                    Some((attempt as usize, c.count as usize))
+                },
+            );
             let result = match c.mode {
                 Mode::Echo | Mode::Trace => echo(ip, &source, ttl, c.timeout),
                 _ => transport(ip, &c, ttl),
@@ -358,14 +373,45 @@ pub fn run(ip: IpAddr, c: Config) -> Result<Route> {
                 ..empty()
             }));
         }
+        crate::progress_manager::checkpoint()?;
         if c.reverse {
             for a in h.addresses() {
+                crate::progress_manager::checkpoint()?;
+                crate::progress_manager::update(&format!("Reverse lookup {a}"), None);
                 if let Ok(name) = dns_lookup::lookup_addr(&a) {
                     h.names.push(format!("{a} {name}"))
                 }
             }
         }
         let done = h.reached();
+        let addresses = h.addresses();
+        for a in &addresses {
+            crate::progress_manager::observed(*a);
+        }
+        crate::progress_manager::event(
+            if done {
+                "SUCCESS"
+            } else if addresses.is_empty() {
+                "WARNING"
+            } else {
+                "INFO"
+            },
+            "Route",
+            &format!(
+                "TTL {ttl} · {}",
+                if addresses.is_empty() {
+                    "no identified responder".into()
+                } else {
+                    format!("{addresses:?}")
+                }
+            ),
+            &ip.to_string(),
+            &format!(
+                "{} probes · {:.0}% without RTT",
+                h.samples.len(),
+                h.missing()
+            ),
+        );
         hops.push(h);
         if done {
             break;
@@ -375,6 +421,7 @@ pub fn run(ip: IpAddr, c: Config) -> Result<Route> {
         ip,
         config: c,
         interface,
+        gateway,
         hops,
         duration_ms: start.elapsed().as_millis() as u64,
         time,
@@ -397,6 +444,7 @@ mod tests {
             ip,
             config: Config::default(),
             interface: String::new(),
+            gateway: None,
             hops: vec![Hop {
                 ttl: 1,
                 samples: vec![
