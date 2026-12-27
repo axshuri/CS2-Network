@@ -17,6 +17,13 @@ function Assert-VersionTag([string]$Tag) {
     }
 }
 
+function ConvertTo-ReleaseTag([string]$Version) {
+    # Only manual input may omit the prefix. Git refs must already be canonical.
+    if ($Version -cmatch '^[0-9]') { $Version = "v$Version" }
+    Assert-VersionTag $Version
+    return $Version
+}
+
 function Get-ArchiveName([string]$Tag) {
     if (!$Tag) { return 'CS2NetworkIntelligence-Windows-x64.zip' }
     Assert-VersionTag $Tag

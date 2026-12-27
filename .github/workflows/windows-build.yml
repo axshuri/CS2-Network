@@ -42,9 +42,14 @@ jobs:
           . ./.github/ci/Distribution.ps1
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected checkout' }
           if ($env:VERSION_TAG) {
-            Assert-VersionTag $env:VERSION_TAG
             $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:GITHUB_REF -ceq 'refs/heads/main'
-            if (!$manual -and $env:GITHUB_REF -cne "refs/tags/$env:VERSION_TAG") { throw 'Unexpected tag' }
+            if ($manual) {
+              $env:VERSION_TAG = ConvertTo-ReleaseTag $env:VERSION_TAG
+              "VERSION_TAG=$env:VERSION_TAG" >> $env:GITHUB_ENV
+            } else {
+              Assert-VersionTag $env:VERSION_TAG
+              if ($env:GITHUB_REF -cne "refs/tags/$env:VERSION_TAG") { throw 'Unexpected tag' }
+            }
           }
           $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -products * -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if (!$vs -or !(Test-Path "${env:ProgramFiles(x86)}/Windows Kits/10/Lib/*/um/x64/kernel32.lib")) {

@@ -52,6 +52,6 @@ Use cargo fmt --check and cargo clippy --all-targets as additional checks. Repro
 
 ## Publish from GitHub Actions
 
-After merging the workflow files into main, open Actions, choose **Publish Windows release**, then **Run workflow**. Select main and enter an unused tag such as `v0.1.2` or `v0.1.2-rc.1`. Running this workflow authorizes publication. The version is chosen manually. Cargo package metadata stays unchanged.
+After merging the workflow files into main, open Actions, choose **Publish Windows release**, then **Run workflow**. Select main and enter an unused version such as `0.2.0`, `v0.2.0` or `0.2.0-rc.1`. Manual releases add the lowercase `v` if omitted. Both `0.2.0` and `v0.2.0` produce tag `v0.2.0` and archive `CS2-Network-v0.2.0-windows-x64.zip`. Tags pushed directly must include the prefix. Running this workflow authorizes publication. The version is chosen manually. Cargo package metadata stays unchanged.
 
 The workflow builds and checks the selected commit, creates the tag if missing, then publishes the verified assets and generated notes. It refuses to move existing tags or overwrite published releases. If publishing fails after tagging, rerun the failed job on the original run. Repository rules must allow the workflow token to create the tag and release. Ordinary main pushes only build. Pushing a matching version tag still publishes automatically.

@@ -48,6 +48,16 @@ try {
         Expect-Failure { Assert-VersionTag $invalid } 'Expected vX'
     }
     Assert-VersionTag 'v0.0.1-alpha.1'
+    foreach ($version in '0.2.0', '0.2.0-rc.1', '0.2.0-alpha.0', '0.2.0-beta.2') {
+        foreach ($inputVersion in $version, "v$version") {
+            $canonical = ConvertTo-ReleaseTag $inputVersion
+            if ($canonical -cne "v$version") { throw "Wrong tag for $inputVersion" }
+            if ((Get-ArchiveName $canonical) -cne "CS2-Network-v$version-windows-x64.zip") { throw 'Wrong archive name' }
+        }
+    }
+    foreach ($invalid in '', 'V0.2.0', 'vv0.2.0', '0.02.0', '0.2', '0.2.0-rc.01', "0.2.0`nOTHER=value") {
+        Expect-Failure { ConvertTo-ReleaseTag $invalid } 'Expected vX'
+    }
     Assert-VersionTag 'v0.0.1-beta.0'
     Expect-Failure { Assert-WindowsBinary "$root/Cargo.toml" } 'Missing MZ'
     foreach ($tag in '', 'v1.0.0', 'v1.1.0-rc.2') {

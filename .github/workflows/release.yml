@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'New release tag (e.g. v0.1.2 or v0.1.2-rc.1). Select main.'
+        description: 'Select main. Enter 0.2.0, v0.2.0 or 0.2.0-rc.1. The v prefix is optional.'
         required: true
         type: string
   push:
@@ -12,7 +12,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: publish-${{ inputs.version || github.ref_name }}
+  group: publish-${{ inputs.version && !startsWith(inputs.version, 'v') && format('v{0}', inputs.version) || inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -54,7 +54,7 @@ jobs:
           $assets = "$env:RUNNER_TEMP/verified-assets"
           if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
             if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Select main for manual releases' }
-            Assert-VersionTag $env:VERSION_TAG
+            $env:VERSION_TAG = ConvertTo-ReleaseTag $env:VERSION_TAG
             Assert-Distribution $PWD.Path $assets $env:VERSION_TAG $env:GITHUB_SHA
             $ref = "refs/tags/$env:VERSION_TAG"
             $matchesForTag = Invoke-ReleaseApi GET "git/matching-refs/tags/$env:VERSION_TAG"
