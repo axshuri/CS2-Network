@@ -341,7 +341,7 @@ impl Viewer {
                                 }
                             }
                             ui.colored_label(
-                                crate::ui_theme::severity(&row.severity),
+                                crate::ui_theme::status_color(ui, &row.severity),
                                 &row.severity,
                             );
                             ui.collapsing(

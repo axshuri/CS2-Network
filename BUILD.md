@@ -49,3 +49,9 @@ Use cargo fmt --check and cargo clippy --all-targets as additional checks. Repro
 
 * At 1280×720, 1366×768, 1600×900 and 1920×1080, open the bottom panel during a trace. Check horizontal scrolling, independent GeoIP progress and cancellation. Verify route labels, copy actions, flags, timeouts, disabled external enrichment and lookup cache reuse using a permitted public target.
 * Check log filtering, pause, visible clearing, TXT and JSON export, retention across restarts and independence of the firewall audit. Check pre-upgrade reports load without a gateway.
+
+## Publish from GitHub Actions
+
+After merging the workflow files into main, open Actions, choose **Publish Windows release**, then **Run workflow**. Select main and enter an unused tag such as `v0.1.2` or `v0.1.2-rc.1`. Running this workflow authorizes publication. The version is chosen manually. Cargo package metadata stays unchanged.
+
+The workflow builds and checks the selected commit, creates the tag if missing, then publishes the verified assets and generated notes. It refuses to move existing tags or overwrite published releases. If publishing fails after tagging, rerun the failed job on the original run. Repository rules must allow the workflow token to create the tag and release. Ordinary main pushes only build. Pushing a matching version tag still publishes automatically.

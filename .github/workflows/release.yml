@@ -1,20 +1,26 @@
 name: Publish Windows release
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'New release tag (e.g. v0.1.2 or v0.1.2-rc.1). Select main.'
+        required: true
+        type: string
   push:
     tags: ['v*.*.*']
 
 permissions:
   contents: read
 concurrency:
-  group: publish-${{ github.ref }}
+  group: publish-${{ inputs.version || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: ${{ !github.event.deleted }}
+    if: ${{ (github.event_name == 'push' && !github.event.deleted) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.version != '') }}
     uses: ./.github/workflows/windows-build.yml
     with:
-      release_tag: ${{ github.ref_name }}
+      release_tag: ${{ inputs.version || github.ref_name }}
   publish:
     needs: build
     if: ${{ success() && needs.build.result == 'success' && needs.build.outputs.artifact_id != '' }}
@@ -41,7 +47,19 @@ jobs:
           path: ${{ runner.temp }}/verified-assets
       - name: Verify distribution and publish only a complete draft
         env:
+          VERSION_TAG: ${{ inputs.version || github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
           . ./.github/ci/Release.ps1
-          Publish-Distribution $PWD.Path "$env:RUNNER_TEMP/verified-assets" $env:GITHUB_REF_NAME $env:GITHUB_SHA
+          $assets = "$env:RUNNER_TEMP/verified-assets"
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            if ($env:GITHUB_REF -cne 'refs/heads/main') { throw 'Select main for manual releases' }
+            Assert-VersionTag $env:VERSION_TAG
+            Assert-Distribution $PWD.Path $assets $env:VERSION_TAG $env:GITHUB_SHA
+            $ref = "refs/tags/$env:VERSION_TAG"
+            $matchesForTag = Invoke-ReleaseApi GET "git/matching-refs/tags/$env:VERSION_TAG"
+            if (-not ($matchesForTag | Where-Object { $_ -and $_.ref -ceq $ref })) {
+              Invoke-ReleaseApi POST 'git/refs' @{ ref=$ref; sha=$env:GITHUB_SHA } | Out-Null
+            }
+          }
+          Publish-Distribution $PWD.Path $assets $env:VERSION_TAG $env:GITHUB_SHA

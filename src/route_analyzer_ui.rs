@@ -23,13 +23,13 @@ fn row(ui: &mut Ui, r: &Route, h: &Hop, ip: Option<IpAddr>, geo: &Service) {
     let kind = ip.map(classify);
     let endpoint = ip == Some(r.ip) && h.reached();
     let tint = if endpoint {
-        theme::OK
+        theme::status_color(ui, "SUCCESS")
     } else if ip.is_none() {
-        theme::WARN
+        theme::status_color(ui, "WARNING")
     } else if kind.is_some_and(Kind::eligible) {
-        theme::severity("INFO")
+        theme::status_color(ui, "INFO")
     } else {
-        theme::SECONDARY
+        theme::status_color(ui, "DEBUG")
     };
     let metadata = ip
         .and_then(|a| geo.results.get(&a))

@@ -34,7 +34,7 @@ const PAGES: [&str; 9] = [
     "Settings",
     "Activity Logs",
 ];
-const GOLD: Color32 = theme::WARN;
+
 type Presets = BTreeMap<String, BTreeSet<String>>;
 enum Event {
     Loaded(Vec<(i64, Report)>, Vec<Endpoint>, String),
@@ -235,30 +235,61 @@ impl App {
             .filter(|s| s.as_str() != "Unknown")
             .collect::<BTreeSet<_>>();
         let pops = self.rows.iter().map(|r| &r.code).collect::<BTreeSet<_>>();
-        ui.horizontal_wrapped(|ui| {
-            for (label, n) in [
-                ("ENDPOINTS", self.rows.len()),
-                ("REGIONS", pops.len()),
-                ("COUNTRIES", countries.len()),
-                ("TESTS", self.reports.len()),
-            ] {
-                ui.vertical(|ui| {
-                    ui.set_min_width(122.);
-                    ui.weak(label);
-                    ui.label(RichText::new(n.to_string()).monospace().size(31.).strong());
-                });
-            }
+        let metrics = [
+            ("Endpoints", self.rows.len()),
+            ("Regions", pops.len()),
+            ("Countries", countries.len()),
+            ("Saved tests", self.reports.len()),
+        ];
+        theme::card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.heading("Steam relay network");
+            ui.label(&self.latest);
+            ui.add_space(6.);
+            ui.horizontal_wrapped(|ui| {
+                let refresh = egui::Button::new(
+                    RichText::new("Refresh Steam SDR")
+                        .color(Color32::WHITE)
+                        .strong(),
+                )
+                .fill(theme::PRIMARY)
+                .min_size(egui::vec2(0., 44.));
+                if ui
+                    .add_enabled(self.pending.is_none(), refresh)
+                    .on_disabled_hover_text("Wait for the current task to finish")
+                    .clicked()
+                {
+                    self.refresh()
+                }
+                if ui
+                    .add(egui::Button::new("Browse endpoints").min_size(egui::vec2(0., 44.)))
+                    .clicked()
+                {
+                    self.page = 1
+                }
+            });
         });
-        ui.separator();
-        ui.label(&self.latest);
-        ui.horizontal(|ui| {
-            if ui.button("Refresh Steam SDR").clicked() {
-                self.refresh()
-            }
-            if ui.button("Browse endpoints").clicked() {
-                self.page = 1
-            }
-        });
+        ui.add_space(4.);
+        let count = if ui.available_width() < 630. { 2 } else { 4 };
+        for row in metrics.chunks(count) {
+            ui.columns(count, |cols| {
+                for (col, &(label, value)) in cols.iter_mut().zip(row) {
+                    theme::card(col, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new(label).size(14.));
+                        ui.label(
+                            RichText::new(value.to_string())
+                                .monospace()
+                                .size(28.)
+                                .color(ui.visuals().hyperlink_color)
+                                .strong(),
+                        );
+                    });
+                }
+            });
+        }
+        ui.add_space(8.);
+        theme::section(ui, "Network diagnostics");
         let status = self.reports.iter().flat_map(|x| &x.1.routes).next().map_or(
             "No route observations".into(),
             |r| {
@@ -281,16 +312,34 @@ impl App {
                 .then(|| self.inventory.iter().filter(|v| v.1 == "Enabled").count()),
         );
         ui.add_space(16.);
-        ui.heading("Recent tests");
-        for (id, r) in self.reports.iter().take(5) {
-            if ui
-                .link(format!("#{id}   {}   {}", r.time, r.title))
-                .clicked()
-            {
-                self.show = *id;
-                self.page = 6
+        ui.horizontal_wrapped(|ui| {
+            ui.heading("Recent tests");
+            if !self.reports.is_empty() && ui.link("View all tests").clicked() {
+                self.page = 6;
             }
-        }
+        });
+        theme::card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if self.reports.is_empty() {
+                ui.label("Run a route test or DNS benchmark to see results here.");
+                ui.horizontal_wrapped(|ui| {
+                    for page in [2, 3] {
+                        if ui.button(PAGES[page]).clicked() {
+                            self.page = page;
+                        }
+                    }
+                });
+            }
+            for (id, r) in self.reports.iter().take(5) {
+                if ui
+                    .link(format!("#{id}   {}   {}", r.time, r.title))
+                    .clicked()
+                {
+                    self.show = *id;
+                    self.page = 6
+                }
+            }
+        });
         if let Some(route) = self.reports.iter().flat_map(|v| &v.1.routes).next() {
             ui.separator();
             route_analyzer_ui::draw(ui, route, &self.geo)
@@ -905,7 +954,7 @@ impl App {
             ui.push_id(&r.id, |ui| {
                 ui.label(format!("{} · {s} · {}", r.endpoint.label(), r.id));
                 if !self.rows.iter().any(|v| v.key() == r.endpoint.key()) {
-                    ui.colored_label(GOLD, "Stale endpoint");
+                    ui.colored_label(theme::status_color(ui, "WARNING"), "Stale endpoint");
                 }
                 ui.horizontal(|ui| {
                     for action in [Action::Enable, Action::Disable, Action::Remove] {
@@ -1068,31 +1117,50 @@ impl eframe::App for App {
                     .id_salt("navigation")
                     .show(ui, |ui| {
                         for (i, index) in [0usize, 1, 2, 3, 4, 5, 8, 6, 7].into_iter().enumerate() {
-                            if i == 0 || i == 5 || i == 8 {
-                                ui.add_space(8.);
-                                ui.colored_label(
-                                    theme::SECONDARY,
-                                    ["MONITOR", "MANAGE", "SYSTEM"][if i == 0 {
-                                        0
-                                    } else if i == 5 {
-                                        1
-                                    } else {
-                                        2
-                                    }],
+                            let group = match i {
+                                0 => Some("OVERVIEW"),
+                                2 => Some("DIAGNOSTICS"),
+                                5 => Some("MANAGEMENT"),
+                                6 => Some("RECORDS"),
+                                8 => Some("SYSTEM"),
+                                _ => None,
+                            };
+                            if let Some(title) = group {
+                                ui.add_space(7.);
+                                ui.label(
+                                    RichText::new(title)
+                                        .size(12.)
+                                        .strong()
+                                        .color(ui.visuals().hyperlink_color),
                                 );
                             }
-                            let label =
-                                RichText::new(format!("{:02}   {}", i + 1, PAGES[index])).size(14.);
-                            if ui
-                                .add_sized(
-                                    [ui.available_width(), 36.],
-                                    egui::Button::new(label)
-                                        .selected(self.page == index)
-                                        .frame(self.page == index),
-                                )
-                                .clicked()
-                            {
-                                self.page = index
+                            let selected = self.page == index;
+                            let response = ui.add_sized(
+                                [ui.available_width(), 44.],
+                                egui::Button::new(RichText::new(PAGES[index]).size(15.))
+                                    .selected(selected)
+                                    .frame(selected),
+                            );
+                            if selected {
+                                let rect = response.rect;
+                                ui.painter().line_segment(
+                                    [
+                                        rect.left_top() + egui::vec2(4., 10.),
+                                        rect.left_bottom() + egui::vec2(4., -10.),
+                                    ],
+                                    egui::Stroke::new(3., ui.visuals().strong_text_color()),
+                                );
+                            }
+                            if response.has_focus() {
+                                ui.painter().rect_stroke(
+                                    response.rect,
+                                    6,
+                                    egui::Stroke::new(2., ui.visuals().strong_text_color()),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if response.clicked() {
+                                self.page = index;
                             }
                         }
                     });
@@ -1105,23 +1173,16 @@ impl eframe::App for App {
                     ui.heading(PAGES[self.page]);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(14.);
-                        if ui.small_button("Settings").clicked() {
-                            self.page = 7
+                        if self.pending.is_some() || self.geo.active.is_some() {
+                            ui.spinner();
+                            ui.label("Working");
+                        } else {
+                            ui.label("Idle");
                         }
-                        ui.weak(format!("GeoIP · {}", self.geo.provider.label()));
-                        ui.separator();
-                        ui.colored_label(
-                            if self.pending.is_some() || self.geo.active.is_some() {
-                                theme::severity("INFO")
-                            } else {
-                                theme::SECONDARY
-                            },
-                            if self.pending.is_some() || self.geo.active.is_some() {
-                                "Working"
-                            } else {
-                                "Idle"
-                            },
-                        );
+                        if ctx.screen_rect().width() >= 980. {
+                            ui.separator();
+                            ui.label(format!("GeoIP ? {}", self.geo.provider.label()));
+                        }
                     });
                 });
             });
@@ -1162,7 +1223,10 @@ impl eframe::App for App {
                                 .take(if self.viewer.open { 3 } else { 1 })
                             {
                                 ui.horizontal_wrapped(|ui| {
-                                    ui.colored_label(theme::severity(&row.severity), &row.severity);
+                                    ui.colored_label(
+                                        theme::status_color(ui, &row.severity),
+                                        &row.severity,
+                                    );
                                     ui.monospace(&row.timestamp);
                                     ui.label(format!(
                                         "{} · {} {}",
@@ -1184,7 +1248,11 @@ impl eframe::App for App {
                     .id_salt(self.page)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().max(540.));
+                        ui.set_max_width(ui.available_width().max(if self.page == 0 {
+                            400.
+                        } else {
+                            540.
+                        }));
                         if let Err(e) = self.page(ui) {
                             let message = format!("{e:#}");
                             if self.status != message {
