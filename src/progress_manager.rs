@@ -74,6 +74,15 @@ impl Operation {
     pub fn cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
+    pub fn stage_label(&self) -> String {
+        let s = self.state.lock().unwrap();
+        format!(
+            "{} / {}    {}",
+            s.index + 1,
+            s.stages.len(),
+            s.stages[s.index]
+        )
+    }
     pub fn draw(&self, ui: &mut Ui, expanded: bool) {
         let s = self.state.lock().unwrap();
         let elapsed = self.started.elapsed().as_secs();

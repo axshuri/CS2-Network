@@ -38,6 +38,7 @@ const PAGES: [&str; 9] = [
 type Presets = BTreeMap<String, BTreeSet<String>>;
 enum Event {
     Loaded(Vec<(i64, Report)>, Vec<Endpoint>, String),
+    Checked(i64, Report, String, Vec<Endpoint>),
     Stored(i64, Report),
     Exported(String),
     Refresh(String, Vec<Endpoint>),
@@ -58,6 +59,8 @@ pub struct App {
     page: usize,
     status: String,
     pending: Option<Receiver<Result<Event>>>,
+    scope: crate::relay_summary::Scope,
+    vpn: bool,
     dark: bool,
     rows: Vec<Endpoint>,
     latest: String,
@@ -103,6 +106,8 @@ impl App {
             page: 0,
             status: "Ready · no live test in progress".into(),
             pending: None,
+            scope: Default::default(),
+            vpn: store::get(&db, "vpn-layout")?.unwrap_or(false),
             dark: store::get(&db, "dark")?.unwrap_or(true),
             rows: vec![],
             latest: "Loading local data…".into(),
@@ -174,6 +179,17 @@ impl App {
                     self.latest = latest;
                     self.status = "Local data ready".into();
                 }
+                Event::Checked(id, report, latest, rows) => {
+                    self.latest = latest;
+                    self.rows = rows;
+                    self.plan = None;
+                    self.reports.insert(0, (id, report));
+                    self.show = id;
+                    if !(self.vpn && self.page == 0) {
+                        self.page = 6;
+                    }
+                    self.status = format!("Relay report #{id} saved");
+                }
                 Event::Exported(path) => self.status = format!("Saved {path}"),
                 Event::Stored(id, r) => {
                     for ip in r
@@ -227,7 +243,203 @@ impl App {
             },
         )
     }
+
+    fn report_options(&mut self, ui: &mut Ui) {
+        let countries = self
+            .rows
+            .iter()
+            .map(|r| crate::relay_summary::country(&r.country))
+            .filter(|n| *n != "Unknown")
+            .collect::<BTreeSet<_>>();
+        let count = countries
+            .iter()
+            .filter(|n| !self.scope.excluded.contains(**n))
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Report");
+            ui.selectable_value(&mut self.scope.all_listings, false, "One per country");
+            ui.selectable_value(&mut self.scope.all_listings, true, "All listings");
+            if !self.scope.all_listings {
+                if countries.is_empty() {
+                    ui.weak("All known countries after refresh");
+                } else {
+                    ui.menu_button(format!("Countries  {count}/{}", countries.len()), |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button("Select all").clicked() {
+                                self.scope.excluded.clear();
+                            }
+                            if ui.button("Clear").clicked() {
+                                self.scope.excluded =
+                                    countries.iter().map(|n| n.to_string()).collect();
+                            }
+                        });
+                        egui::ScrollArea::vertical()
+                            .max_height(240.)
+                            .show(ui, |ui| {
+                                for name in countries {
+                                    let mut included = !self.scope.excluded.contains(name);
+                                    if ui.checkbox(&mut included, name).changed() {
+                                        if included {
+                                            self.scope.excluded.remove(name);
+                                        } else {
+                                            self.scope.excluded.insert(name.to_owned());
+                                        }
+                                    }
+                                }
+                            });
+                    });
+                }
+            }
+            if ui
+                .button("Reset")
+                .on_hover_text("Restore one listing per known country")
+                .clicked()
+            {
+                self.scope = Default::default();
+            }
+        });
+    }
+    fn check_relays(&mut self) {
+        let scope = self.scope.clone();
+        if !scope.all_listings
+            && !scope.excluded.is_empty()
+            && self.rows.iter().all(|r| {
+                let name = crate::relay_summary::country(&r.country);
+                name == "Unknown" || scope.excluded.contains(name)
+            })
+        {
+            self.status = "Choose a country or reset the report selection".into();
+            return;
+        }
+
+        self.job(
+            "Relay check",
+            &["Download", "Parse", "Database", "History", "Save"],
+            true,
+            move || {
+                pm::stage("Download", "Refreshing the Steam directory");
+                let raw = discovery::fetch()?;
+                let mut db = store::open()?;
+                let latest = store::cache(&mut db, &raw)?;
+                let rows = store::endpoints(&db)?;
+                pm::stage("History", "Matching saved TCP and ICMP measurements");
+                let report = crate::relay_summary::summarize(&rows, &store::history(&db)?, &scope);
+                pm::stage("Save", "Saving relay statistics");
+                let id = store::save(&db, &report)?;
+                Ok(Event::Checked(id, report, latest, rows))
+            },
+        );
+    }
+    fn vpn_home(&mut self, ui: &mut Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space(12.);
+            ui.label(RichText::new("STEAM RELAY DIRECTORY").size(12.).strong());
+            let stage = self.operation.as_ref().map(|op| op.stage_label());
+            ui.heading(stage.as_deref().unwrap_or(if self.rows.is_empty() {
+                "Ready for discovery"
+            } else {
+                "Ready to check"
+            }));
+            let scale = if ui.ctx().screen_rect().height() < 650. {
+                1.
+            } else {
+                1.35
+            };
+            ui.add_space(10.);
+            let active = self.pending.is_none();
+            let response = ui.add_enabled(
+                active,
+                egui::Button::new("")
+                    .min_size(egui::vec2(176., 176.) * scale)
+                    .frame(false),
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, active, "Check relays")
+            });
+            let c = response.rect.center();
+            let color = ui.visuals().hyperlink_color;
+            let painter = ui.painter();
+            for radius in [76., 84.] {
+                painter.circle_stroke(
+                    c,
+                    radius * scale,
+                    egui::Stroke::new(if response.has_focus() { 3. } else { 1. }, color),
+                );
+            }
+            painter.circle_filled(
+                c,
+                69. * scale,
+                if active {
+                    if response.hovered() {
+                        Color32::from_rgb(77, 61, 195)
+                    } else {
+                        Color32::from_rgb(89, 70, 212)
+                    }
+                } else {
+                    theme::BORDER
+                },
+            );
+            for i in 0..4 {
+                let base = c + egui::vec2(-18. + 12. * i as f32, -5.) * scale;
+                painter.line_segment(
+                    [base, base - egui::vec2(0., 8. + 7. * i as f32) * scale],
+                    egui::Stroke::new(6., Color32::WHITE),
+                );
+            }
+            painter.text(
+                c + egui::vec2(0., 21.) * scale,
+                egui::Align2::CENTER_CENTER,
+                if active { "Check relays" } else { "Working..." },
+                egui::FontId::proportional(16. * scale),
+                Color32::WHITE,
+            );
+            if response.clicked() {
+                self.check_relays();
+            }
+            ui.label("Refresh Steam locations and summarize saved tests.");
+            ui.weak("Uses local results. No new TCP or route probes.");
+            ui.add_space(12.);
+        });
+        if let Some((id, r)) = self.reports.iter().find(|(_, r)| !r.relays.is_empty()) {
+            theme::section(ui, "Latest relay check");
+            ui.label(&r.time);
+            for note in r.notes.iter().take(2) {
+                ui.label(note);
+            }
+            if ui.link("Open report").clicked() {
+                self.show = *id;
+                self.page = 6;
+            }
+        }
+        theme::card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.columns(2, |cols| {
+                cols[0].heading(format!("{} relay listings", self.rows.len()));
+                if cols[0].link("Choose a server").clicked() {
+                    self.page = 1;
+                }
+                cols[1].heading(format!("{} saved reports", self.reports.len()));
+                if cols[1].link("View test history").clicked() {
+                    self.page = 6;
+                }
+            });
+            ui.separator();
+            ui.weak(&self.latest);
+        });
+        ui.horizontal_wrapped(|ui| {
+            for page in [2, 3, 4] {
+                if ui.button(PAGES[page]).clicked() {
+                    self.page = page;
+                }
+            }
+        });
+    }
     fn dashboard(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(self.pending.is_none(), |ui| self.report_options(ui));
+        if self.vpn {
+            return self.vpn_home(ui);
+        }
+
         let countries = self
             .rows
             .iter()
@@ -235,61 +447,105 @@ impl App {
             .filter(|s| s.as_str() != "Unknown")
             .collect::<BTreeSet<_>>();
         let pops = self.rows.iter().map(|r| &r.code).collect::<BTreeSet<_>>();
+
         let metrics = [
             ("Endpoints", self.rows.len()),
-            ("Regions", pops.len()),
+            ("Relay regions", pops.len()),
             ("Countries", countries.len()),
             ("Saved tests", self.reports.len()),
         ];
+        let mut distribution = BTreeMap::new();
+        for r in &self.rows {
+            *distribution.entry(r.continent.clone()).or_insert(0usize) += 1;
+        }
+        let mut distribution: Vec<_> = distribution.into_iter().collect();
+        distribution.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         theme::card(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.heading("Steam relay network");
-            ui.label(&self.latest);
-            ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
-                let refresh = egui::Button::new(
-                    RichText::new("Refresh Steam SDR")
-                        .color(Color32::WHITE)
-                        .strong(),
-                )
-                .fill(theme::PRIMARY)
-                .min_size(egui::vec2(0., 44.));
-                if ui
-                    .add_enabled(self.pending.is_none(), refresh)
-                    .on_disabled_hover_text("Wait for the current task to finish")
-                    .clicked()
-                {
-                    self.refresh()
-                }
-                if ui
-                    .add(egui::Button::new("Browse endpoints").min_size(egui::vec2(0., 44.)))
-                    .clicked()
-                {
-                    self.page = 1
+                ui.heading("Steam relay network");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(
+                            self.pending.is_none(),
+                            egui::Button::new(
+                                RichText::new("Refresh relays").color(Color32::WHITE),
+                            )
+                            .fill(theme::PRIMARY),
+                        )
+                        .clicked()
+                    {
+                        self.refresh();
+                    }
+                });
+            });
+            ui.weak(&self.latest);
+            ui.add_space(6.);
+            ui.columns(4, |cols| {
+                for (col, (label, value)) in cols.iter_mut().zip(metrics) {
+                    col.label(
+                        RichText::new(value.to_string())
+                            .monospace()
+                            .size(27.)
+                            .strong(),
+                    );
+                    col.label(label);
                 }
             });
-        });
-        ui.add_space(4.);
-        let count = if ui.available_width() < 630. { 2 } else { 4 };
-        for row in metrics.chunks(count) {
-            ui.columns(count, |cols| {
-                for (col, &(label, value)) in cols.iter_mut().zip(row) {
-                    theme::card(col, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new(label).size(14.));
-                        ui.label(
-                            RichText::new(value.to_string())
-                                .monospace()
-                                .size(28.)
-                                .color(ui.visuals().hyperlink_color)
-                                .strong(),
+            ui.add_space(6.);
+            ui.separator();
+            if distribution.is_empty() {
+                ui.label(
+                    "Refresh relays to load Steam locations, then choose an endpoint to trace.",
+                );
+            } else {
+                ui.strong("Endpoints by continent");
+                for (name, total) in distribution {
+                    ui.horizontal(|ui| {
+                        ui.allocate_ui(egui::vec2(146., 22.), |ui| {
+                            if ui
+                                .link(&name)
+                                .on_hover_text("Browse these endpoints")
+                                .clicked()
+                            {
+                                self.continent = name;
+                                self.search.clear();
+                                self.family = 0;
+                                self.page = 1;
+                            }
+                        });
+                        let (rect, _) = ui.allocate_exact_size(
+                            egui::vec2((ui.available_width() - 68.).max(40.), 8.),
+                            egui::Sense::hover(),
                         );
+                        ui.painter().rect_filled(
+                            rect,
+                            4,
+                            ui.visuals().widgets.inactive.weak_bg_fill,
+                        );
+                        let mut bar = rect;
+                        bar.set_width(
+                            (rect.width() * total as f32 / self.rows.len() as f32).max(2.),
+                        );
+                        ui.painter()
+                            .rect_filled(bar, 4, ui.visuals().hyperlink_color);
+                        ui.monospace(total.to_string());
                     });
                 }
-            });
-        }
-        ui.add_space(8.);
-        theme::section(ui, "Network diagnostics");
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for (page, label) in [
+                (1, "Browse endpoints"),
+                (2, "Trace a route"),
+                (3, "Benchmark DNS"),
+            ] {
+                if ui.button(label).clicked() {
+                    self.page = page;
+                }
+            }
+        });
+        theme::section(ui, "Latest measurements");
         let status = self.reports.iter().flat_map(|x| &x.1.routes).next().map_or(
             "No route observations".into(),
             |r| {
@@ -322,13 +578,6 @@ impl App {
             ui.set_min_width(ui.available_width());
             if self.reports.is_empty() {
                 ui.label("Run a route test or DNS benchmark to see results here.");
-                ui.horizontal_wrapped(|ui| {
-                    for page in [2, 3] {
-                        if ui.button(PAGES[page]).clicked() {
-                            self.page = page;
-                        }
-                    }
-                });
             }
             for (id, r) in self.reports.iter().take(5) {
                 if ui
@@ -346,17 +595,22 @@ impl App {
         }
     }
     fn explorer(&mut self, ui: &mut Ui) {
-        ui.label(&self.latest);
-        ui.weak("Steam location labels are separate from approximate GeoIP data. Use Locate to request a public endpoint lookup.");
-        ui.hyperlink(discovery::SOURCE);
+        ui.weak(&self.latest);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Refresh").clicked() {
+            if ui
+                .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
+                .clicked()
+            {
                 self.refresh()
             }
-            ui.add(
+            let search = ui.add(
                 egui::TextEdit::singleline(&mut self.search)
-                    .hint_text("IP, country, region or name"),
+                    .hint_text("Find IP, region or country   Ctrl+F")
+                    .desired_width(245.),
             );
+            if ui.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::F)) {
+                search.request_focus();
+            }
             egui::ComboBox::from_id_salt("continent")
                 .selected_text(&self.continent)
                 .show_ui(ui, |ui| {
@@ -372,6 +626,12 @@ impl App {
             for (i, label) in ["Both", "IPv4", "IPv6"].iter().enumerate() {
                 ui.selectable_value(&mut self.family, i, *label);
             }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to("Steam SDR source", discovery::SOURCE);
+            ui.weak(
+                "Locate sends the public IP to your GeoIP provider. Locations are approximate.",
+            );
         });
         let term = self.search.trim().to_lowercase();
         let visible: Vec<_> = self
@@ -401,7 +661,17 @@ impl App {
                 self.page = 5
             }
         });
+        if visible.is_empty() {
+            if self.rows.is_empty() {
+                ui.label("Refresh relays to load the Steam directory.");
+            } else if ui.button("No matches - Reset filters").clicked() {
+                self.search.clear();
+                self.family = 0;
+                self.continent = "All".into();
+            }
+        }
         for r in visible {
+            ui.separator();
             ui.push_id(r.key(), |ui| {
                 ui.horizontal_wrapped(|ui| {
                     let mut checked = self.selected.contains(&r.key());
@@ -412,6 +682,7 @@ impl App {
                             self.selected.remove(&r.key());
                         }
                     }
+                    ui.monospace(r.ip.to_string());
                     if crate::ip_classifier::classify(r.ip).eligible()
                         && self.geo.provider != Provider::Off
                     {
@@ -458,15 +729,23 @@ impl App {
                                 .map(|v| v.key()),
                         )
                     }
-                    ui.monospace(r.label());
+                    ui.label(&r.description);
+                    ui.weak(
+                        r.ports
+                            .map_or("Unknown ports".into(), |[a, b]| format!("Ports {a}-{b}")),
+                    );
                 });
             });
         }
     }
     fn analyzer(&mut self, ui: &mut Ui) -> Result<()> {
+        theme::section(ui, "Probe target");
         ui.horizontal_wrapped(|ui| {
             ui.label("Destination IP");
-            if ui.text_edit_singleline(&mut self.ip).changed() {
+            if ui
+                .add(egui::TextEdit::singleline(&mut self.ip).hint_text("IPv4 or IPv6 address"))
+                .changed()
+            {
                 self.tcp_confirmed = false
             }
             if ui.link("Choose relay").clicked() {
@@ -483,6 +762,7 @@ impl App {
                 ui.selectable_value(&mut self.config.mode, mode, label);
             }
         });
+        theme::section(ui, "Probe options");
         controls(ui, &mut self.config);
         if matches!(self.config.mode, Mode::Tcp | Mode::Udp) {
             ui.horizontal(|ui| {
@@ -504,7 +784,11 @@ impl App {
             }
         }
         ui.weak("A direct IP bypasses DNS. Probe times do not measure CS2 gameplay.");
-        if ui.button("Run diagnostic").clicked() {
+        if ui
+            .add_enabled(self.pending.is_none(), theme::primary("Run diagnostic"))
+            .on_disabled_hover_text("Wait for the current task to finish")
+            .clicked()
+        {
             let ip: IpAddr = self
                 .ip
                 .trim()
@@ -537,11 +821,13 @@ impl App {
         self.current(ui)
     }
     fn lab(&mut self, ui: &mut Ui) -> Result<()> {
-        ui.label("Resolve a hostname independently. Steam SDR IPs bypass this step. System uses combined OS lookup without TTL.");
+        theme::section(ui, "DNS benchmark");
+        ui.weak("Compare hostname lookups. The system resolver uses the OS cache and reports no TTL. Steam relay IPs bypass DNS.");
         ui.horizontal(|ui| {
             ui.label("Hostname");
-            ui.text_edit_singleline(&mut self.host);
+            ui.add(egui::TextEdit::singleline(&mut self.host).hint_text("example.com"));
         });
+        theme::section(ui, "Resolver profiles");
         let mut remove = self.remove_profile;
         for (i, p) in self.profiles.iter_mut().enumerate() {
             ui.push_id(i, |ui| {
@@ -610,7 +896,10 @@ impl App {
         }
         controls(ui, &mut self.config);
         ui.weak("Optional traces send ICMP to each distinct address only when answers vary. Maximum 8 targets. Use only hostnames you intend to probe.");
-        let run = ui.button("Benchmark DNS").clicked();
+        let run = ui
+            .add_enabled(self.pending.is_none(), theme::primary("Benchmark DNS"))
+            .on_disabled_hover_text("Wait for the current task to finish")
+            .clicked();
         let trace = ui
             .button("Benchmark and trace differing addresses")
             .clicked();
@@ -679,6 +968,58 @@ impl App {
                     }
                 }
             });
+            if !r.relays.is_empty() {
+                ui.label("Saved results by IP. Ratios show successful runs / total runs.");
+                egui::ScrollArea::vertical()
+                    .id_salt(("relay-history", id))
+                    .max_height(280.)
+                    .show(ui, |ui| {
+                        egui::Grid::new(("relay-table", id))
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for title in [
+                                    "Country",
+                                    "Region",
+                                    "IP",
+                                    "TCP",
+                                    "Mean TCP",
+                                    "ICMP trace",
+                                    "Last hops",
+                                ] {
+                                    ui.strong(title);
+                                }
+                                ui.end_row();
+                                for entry in &r.relays {
+                                    let m = &entry.saved;
+                                    let ratio = |n: usize, total: usize| {
+                                        if total == 0 {
+                                            "Untested".to_string()
+                                        } else {
+                                            format!("{n}/{total}")
+                                        }
+                                    };
+                                    ui.label(crate::relay_summary::country(
+                                        &entry.endpoint.country,
+                                    ));
+                                    ui.label(&entry.endpoint.code)
+                                        .on_hover_text(&entry.endpoint.description);
+                                    ui.monospace(entry.endpoint.ip.to_string());
+                                    ui.label(ratio(m.tcp_connected, m.tcp_runs));
+                                    ui.label(
+                                        m.tcp_mean_ms.map_or("-".into(), |v| format!("{v:.1} ms")),
+                                    );
+                                    ui.label(ratio(m.reached, m.traces));
+                                    ui.label(
+                                        m.last_trace_hops.map_or("-".into(), |v| v.to_string()),
+                                    )
+                                    .on_hover_text(
+                                        m.last_trace_time.as_deref().unwrap_or("No saved trace"),
+                                    );
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            }
             for n in &r.notes {
                 ui.label(n);
             }
@@ -729,7 +1070,15 @@ impl App {
     }
     fn history(&mut self, ui: &mut Ui) -> Result<()> {
         if self.reports.is_empty() {
-            ui.weak("Saved reports will appear here after a diagnostic or DNS benchmark.");
+            ui.label("Your first completed test will appear here.");
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(theme::primary("Trace a route")).clicked() {
+                    self.page = 2;
+                }
+                if ui.button("Benchmark DNS").clicked() {
+                    self.page = 3;
+                }
+            });
         }
         for (id, r) in &self.reports {
             ui.horizontal_wrapped(|ui| {
@@ -778,7 +1127,12 @@ impl App {
             .sum::<usize>()
             < 2
         {
-            ui.weak("Run two route measurements to compare their observed hops.");
+            ui.label("Run two route measurements to compare their observed hops.");
+            if ui.add(theme::primary("Open Route Analyzer")).clicked() {
+                self.page = 2;
+            }
+        } else {
+            ui.label("Choose a baseline (A) and a second measurement (B) to compare hops.");
         }
         let mut a = None;
         let mut b = None;
@@ -869,7 +1223,14 @@ impl App {
         ui.separator();
         ui.heading("Windows Firewall");
         ui.label("Rules apply to outbound UDP for all programs. Inspection reads the local inventory against Windows. Refresh after elevation. Reachability remains inconclusive.");
-        if ui.button("Inspect Windows rules").clicked() {
+        if ui
+            .add_enabled(
+                self.pending.is_none(),
+                theme::primary("Inspect Windows rules"),
+            )
+            .on_disabled_hover_text("Wait for the current task to finish")
+            .clicked()
+        {
             self.job("Firewall", &["Inspect"], true, || {
                 pm::stage("Inspect", "Reading Windows Firewall inventory");
                 Ok(Event::Inventory(firewall::inspect(&store::open()?)?))
@@ -982,8 +1343,19 @@ impl App {
         Ok(())
     }
     fn page(&mut self, ui: &mut Ui) -> Result<()> {
+        if self.page == 0 {
+            self.dashboard(ui);
+            return Ok(());
+        }
+        theme::surface(ui)
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                self.workspace(ui)
+            })
+            .inner
+    }
+    fn workspace(&mut self, ui: &mut Ui) -> Result<()> {
         match self.page {
-            0 => self.dashboard(ui),
             1 => self.explorer(ui),
             2 => self.analyzer(ui)?,
             3 => self.lab(ui)?,
@@ -1003,6 +1375,14 @@ impl App {
                 }
             }
             _ => {
+                theme::section(ui, "Layout");
+                if ui
+                    .checkbox(&mut self.vpn, "VPN-style dashboard and compact menu")
+                    .changed()
+                {
+                    store::set(&self.db, "vpn-layout", &self.vpn)?;
+                }
+                ui.weak("Layout only. Your network connection stays unchanged.");
                 theme::section(ui, "Network metadata");
                 ui.label("Automatic enrichment sends public responder IPs to the selected provider. FlagCDN receives only the ISO code in the request path. Locations are approximate.");
                 let mut provider = self.geo.provider;
@@ -1016,6 +1396,7 @@ impl App {
                     self.geo.reset(provider);
                     self.status = "GeoIP preference saved".into();
                 }
+                ui.separator();
                 theme::section(ui, "Activity retention");
                 ui.horizontal(|ui| {
                     ui.label("Saved activity events");
@@ -1035,6 +1416,7 @@ impl App {
                     self.status = "Activity retention saved".into()
                 }
                 ui.weak("Debug messages remain in memory. The firewall audit is separate.");
+                ui.separator();
                 theme::section(ui, "Appearance and diagnostics");
                 if ui.checkbox(&mut self.dark, "Dark theme").changed() {
                     store::set(&self.db, "dark", &self.dark)?
@@ -1049,6 +1431,28 @@ impl App {
                     crate::folder()?.display()
                 ));
                 ui.label("Times shown in UTC. History contains network identifiers. Review before sharing.");
+                ui.separator();
+                theme::section(ui, "About CS2 Network Intelligence");
+                ui.label(concat!(
+                    "Version ",
+                    env!("CARGO_PKG_VERSION"),
+                    "  /  MIT License"
+                ));
+                ui.collapsing("Project license", |ui| {
+                    ui.label(include_str!("../LICENSE"));
+                });
+                ui.collapsing("Third-party notices", |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("notices")
+                        .max_height(280.)
+                        .show(ui, |ui| {
+                            for section in
+                                include_str!("../THIRD-PARTY-NOTICES.txt").split("\n\n==== ")
+                            {
+                                ui.label(section);
+                            }
+                        });
+                });
             }
         }
         Ok(())
@@ -1082,110 +1486,146 @@ impl eframe::App for App {
             }
         }
         self.geo.poll(ctx);
-        egui::SidePanel::left("primary-navigation")
-            .exact_width(if ctx.screen_rect().width() < 1200. {
-                186.
-            } else {
-                230.
-            })
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(ctx.style().visuals.panel_fill)
-                    .inner_margin(14),
-            )
-            .show(ctx, |ui| {
-                ui.add_space(10.);
-                ui.horizontal(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(34., 34.), egui::Sense::hover());
-                    ui.painter().rect_filled(rect, 8, theme::PRIMARY);
-                    for (i, h) in [7., 13., 20.].iter().enumerate() {
-                        let pos = rect.left_bottom() + egui::vec2(9. + 6. * i as f32, -7.);
-                        ui.painter().line_segment(
-                            [pos, pos - egui::vec2(0., *h)],
-                            egui::Stroke::new(3., theme::TEXT),
-                        );
-                    }
-                    ui.vertical(|ui| {
-                        ui.strong("CS2 Network");
-                        ui.small("Intelligence");
-                    });
-                });
-                ui.add_space(18.);
-                egui::ScrollArea::vertical()
-                    .id_salt("navigation")
-                    .show(ui, |ui| {
-                        for (i, index) in [0usize, 1, 2, 3, 4, 5, 8, 6, 7].into_iter().enumerate() {
-                            let group = match i {
-                                0 => Some("OVERVIEW"),
-                                2 => Some("DIAGNOSTICS"),
-                                5 => Some("MANAGEMENT"),
-                                6 => Some("RECORDS"),
-                                8 => Some("SYSTEM"),
-                                _ => None,
-                            };
-                            if let Some(title) = group {
-                                ui.add_space(7.);
-                                ui.label(
-                                    RichText::new(title)
-                                        .size(12.)
-                                        .strong()
-                                        .color(ui.visuals().hyperlink_color),
-                                );
-                            }
-                            let selected = self.page == index;
-                            let response = ui.add_sized(
-                                [ui.available_width(), 44.],
-                                egui::Button::new(RichText::new(PAGES[index]).size(15.))
-                                    .selected(selected)
-                                    .frame(selected),
+
+        if let Err(e) = self.draw_window(ctx) {
+            self.status = format!("{e:#}");
+        }
+    }
+}
+impl App {
+    fn draw_window(&mut self, ctx: &egui::Context) -> Result<()> {
+        let compact = ctx.screen_rect().width() < 990.;
+        for (page, key) in [
+            egui::Key::Num1,
+            egui::Key::Num2,
+            egui::Key::Num3,
+            egui::Key::Num4,
+            egui::Key::Num5,
+            egui::Key::Num6,
+            egui::Key::Num7,
+            egui::Key::Num8,
+            egui::Key::Num9,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, key)) {
+                self.page = page;
+            }
+        }
+        if self.vpn {
+            ctx.style_mut(|style| {
+                let v = &mut style.visuals;
+                v.hyperlink_color = if self.dark {
+                    Color32::from_rgb(183, 173, 255)
+                } else {
+                    Color32::from_rgb(79, 57, 185)
+                };
+                v.panel_fill = if self.dark {
+                    Color32::from_rgb(32, 32, 55)
+                } else {
+                    Color32::WHITE
+                };
+                v.window_fill = if self.dark {
+                    Color32::from_rgb(17, 17, 34)
+                } else {
+                    Color32::from_rgb(242, 240, 255)
+                };
+                v.selection.bg_fill = if self.dark {
+                    Color32::from_rgb(78, 60, 172)
+                } else {
+                    Color32::from_rgb(225, 219, 255)
+                };
+                for w in [
+                    &mut v.widgets.inactive,
+                    &mut v.widgets.hovered,
+                    &mut v.widgets.active,
+                ] {
+                    w.corner_radius = 16.into();
+                }
+            });
+        } else {
+            egui::SidePanel::left("primary-navigation")
+                .resizable(false)
+                .exact_width(if compact { 68. } else { 212. })
+                .frame(
+                    egui::Frame::new()
+                        .fill(ctx.style().visuals.panel_fill)
+                        .inner_margin(12),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        let (r, _) =
+                            ui.allocate_exact_size(egui::vec2(40., 40.), egui::Sense::hover());
+                        ui.painter().rect_filled(r, 9, theme::PRIMARY);
+                        for (i, h) in [8., 15., 23.].iter().enumerate() {
+                            let pos = r.left_bottom() + egui::vec2(12. + 8. * i as f32, -9.);
+                            ui.painter().line_segment(
+                                [pos, pos - egui::vec2(0., *h)],
+                                egui::Stroke::new(4., Color32::WHITE),
                             );
-                            if selected {
-                                let rect = response.rect;
-                                ui.painter().line_segment(
-                                    [
-                                        rect.left_top() + egui::vec2(4., 10.),
-                                        rect.left_bottom() + egui::vec2(4., -10.),
-                                    ],
-                                    egui::Stroke::new(3., ui.visuals().strong_text_color()),
-                                );
-                            }
-                            if response.has_focus() {
-                                ui.painter().rect_stroke(
-                                    response.rect,
-                                    6,
-                                    egui::Stroke::new(2., ui.visuals().strong_text_color()),
-                                    egui::StrokeKind::Inside,
-                                );
-                            }
-                            if response.clicked() {
-                                self.page = index;
-                            }
+                        }
+                        if !compact {
+                            ui.vertical(|ui| {
+                                ui.strong("CS2 Network");
+                                ui.small("INTELLIGENCE");
+                            });
                         }
                     });
-            });
+                    ui.add_space(8.);
+                    ui.spacing_mut().item_spacing.y = 4.;
+                    egui::ScrollArea::vertical()
+                        .id_salt("navigation")
+                        .show(ui, |ui| {
+                            for (index, label) in PAGES.iter().enumerate() {
+                                if let Some(title) = match index {
+                                    0 => Some("NETWORK"),
+                                    2 => Some("DIAGNOSTICS"),
+                                    5 => Some("WORKSPACE"),
+                                    _ => None,
+                                } {
+                                    ui.add_space(8.);
+                                    if compact {
+                                        ui.separator();
+                                    } else {
+                                        ui.label(
+                                            RichText::new(title)
+                                                .size(11.)
+                                                .color(theme::status_color(ui, "DEBUG")),
+                                        );
+                                    }
+                                }
+                                if theme::navigation(ui, index, label, self.page == index, compact)
+                                {
+                                    self.page = index;
+                                }
+                            }
+                        });
+                });
+        }
+        let old_layout = self.vpn;
         egui::TopBottomPanel::top("workspace-header")
             .exact_height(58.)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.add_space(14.);
-                    ui.heading(PAGES[self.page]);
+                    if self.vpn{
+                        egui::ComboBox::from_id_salt("pages").width(176.).selected_text(PAGES[self.page]).show_ui(ui,|ui|{
+                            for (i,label) in PAGES.iter().enumerate(){ui.selectable_value(&mut self.page,i,*label);}
+                        });
+                    }else{ui.heading(PAGES[self.page]);}
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(14.);
-                        if self.pending.is_some() || self.geo.active.is_some() {
-                            ui.spinner();
-                            ui.label("Working");
-                        } else {
-                            ui.label("Idle");
-                        }
-                        if ctx.screen_rect().width() >= 980. {
-                            ui.separator();
-                            ui.label(format!("GeoIP ? {}", self.geo.provider.label()));
-                        }
+                        if ui.button(if self.vpn{"Classic layout"}else{"VPN layout"}).on_hover_text("Switch dashboard and navigation style").clicked(){self.vpn=!self.vpn;}
+                        if !(self.vpn && self.page==0) && ui.add_enabled(self.pending.is_none(),theme::primary("Check relays")).on_hover_text("Refresh Steam's directory and summarize saved measurements. No live probes.").clicked(){self.check_relays();}
+                        if self.pending.is_some() || self.geo.active.is_some(){ui.spinner();}
+                        if ctx.screen_rect().width()>=1150.{ui.label(format!("GeoIP / {}",self.geo.provider.label()));}
                     });
                 });
             });
+        if old_layout != self.vpn {
+            store::set(&self.db, "vpn-layout", &self.vpn)?;
+        }
         egui::TopBottomPanel::bottom("operation-status")
             .max_height(ctx.screen_rect().height() * 0.39)
             .show(ctx, |ui| {
@@ -1238,11 +1678,15 @@ impl eframe::App for App {
                     });
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(24).fill(if self.dark {
-                theme::BG
-            } else {
-                ctx.style().visuals.window_fill
-            }))
+            .frame(
+                egui::Frame::new()
+                    .inner_margin(if compact { 14 } else { 24 })
+                    .fill(if self.dark && !self.vpn {
+                        theme::BG
+                    } else {
+                        ctx.style().visuals.window_fill
+                    }),
+            )
             .show(ctx, |ui| {
                 egui::ScrollArea::both()
                     .id_salt(self.page)
@@ -1253,16 +1697,19 @@ impl eframe::App for App {
                         } else {
                             540.
                         }));
-                        if let Err(e) = self.page(ui) {
-                            let message = format!("{e:#}");
-                            if self.status != message {
-                                self.log
-                                    .emit("ui", "ERROR", PAGES[self.page], &message, "", "");
-                                self.status = message;
-                            }
-                        }
-                    });
-            });
+                        self.page(ui)
+                    })
+                    .inner
+            })
+            .inner
+            .map_err(|e| {
+                let message = format!("{e:#}");
+                if self.status != message {
+                    self.log
+                        .emit("ui", "ERROR", PAGES[self.page], &message, "", "");
+                }
+                e
+            })
     }
 }
 // Headless egui smoke check for the packaged Windows binary. No external probes or policy edits.
@@ -1278,28 +1725,32 @@ pub fn startup_check() -> Result<()> {
         );
         std::thread::sleep(Duration::from_millis(10));
     }
-    for page in 0..PAGES.len() {
-        app.page = page;
-        let mut result = Ok(());
-        let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(1280., 720.),
-            )),
-            ..Default::default()
-        };
-        let frame = ctx.run(input, |ctx| {
-            theme::apply(ctx, true);
-            egui::CentralPanel::default().show(ctx, |ui| {
-                result = app.page(ui);
-            });
-        });
-        result?;
-        ensure!(
-            !frame.shapes.is_empty(),
-            "No frame output for {}",
-            PAGES[page]
-        );
+    for vpn in [false, true] {
+        app.vpn = vpn;
+        for (dark, size) in [
+            (true, egui::vec2(1280., 720.)),
+            (false, egui::vec2(780., 530.)),
+        ] {
+            app.dark = dark;
+            for page in 0..PAGES.len() {
+                app.page = page;
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                    ..Default::default()
+                };
+                let mut result = Ok(());
+                let frame = ctx.run(input, |ctx| {
+                    theme::apply(ctx, dark);
+                    result = app.draw_window(ctx);
+                });
+                result?;
+                ensure!(
+                    !frame.shapes.is_empty(),
+                    "No frame output for {}",
+                    PAGES[page]
+                );
+            }
+        }
     }
     Ok(())
 }

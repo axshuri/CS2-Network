@@ -5,7 +5,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $Binary = 'CS2NetworkIntelligence.exe'
 $TargetTriple = 'x86_64-pc-windows-msvc'
-$Guides = @('README.txt', 'USER_GUIDE.md', 'KNOWN_LIMITATIONS.md')
+$Guides = @('README.txt', 'USER_GUIDE.md', 'KNOWN_LIMITATIONS.md', 'LICENSE', 'THIRD-PARTY-NOTICES.txt')
 $InfoFile = 'BUILD-INFO.json'
 $Manifest = 'SHA256SUMS.txt'
 

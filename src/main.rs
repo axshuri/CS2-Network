@@ -10,6 +10,7 @@ mod firewall;
 mod geoip_service;
 mod ip_classifier;
 mod progress_manager;
+mod relay_summary;
 mod route;
 mod route_analyzer_ui;
 mod store;

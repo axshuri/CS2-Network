@@ -4,7 +4,7 @@ Target Windows 10/11 x64. The local release attempt stopped because the Windows 
 
 ## GitHub Actions
 
-Keep both workflows and the three scripts under `.github/ci/` in the same commit as the source, Cargo.lock, README.txt and guides. Enable GitHub Actions and GitHub-owned actions on hosted Windows runners. No PAT or external signing key is needed. See [settings and validation](research/CI_CD_REPORT.md).
+Keep both workflows and the three scripts under `.github/ci/` in the same commit as the source, Cargo.lock, README.txt, LICENSE, THIRD-PARTY-NOTICES.txt and guides. Enable GitHub Actions and GitHub-owned actions on hosted Windows runners. No PAT or external signing key is needed. See [settings and validation](research/CI_CD_REPORT.md).
 
 1. Push to main, open a PR against main, or choose [Windows build](https://github.com/axshuri/CS2-Network/actions/workflows/windows-build.yml) → Run workflow. Check the source SHA and every step.
 2. Sign in and download **CS2NetworkIntelligence-Windows-x64-N** from Artifacts within 21 days. N is the attempt number. Extract once, compare `Get-FileHash .\CS2NetworkIntelligence-Windows-x64.zip -Algorithm SHA256` with SHA256SUMS.txt, then extract the portable ZIP. Its internal manifest covers the executable, metadata and user guides.

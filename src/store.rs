@@ -13,6 +13,8 @@ pub struct Report {
     pub time: String,
     pub routes: Vec<Route>,
     pub dns: Vec<Observation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relays: Vec<crate::relay_summary::Entry>,
     pub notes: Vec<String>,
 }
 pub fn open() -> Result<Connection> {

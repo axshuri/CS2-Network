@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 130" width="960" height="130">
+<title>ICMP · 8 ms / ? / 24 ms / 31 ms</title><style>@media(prefers-reduced-motion:reduce){.flow,.beacon{animation:none!important}}.flow{animation:move 5s linear infinite}@keyframes move{to{stroke-dashoffset:-240}}.beacon{animation:ping 3s ease-out infinite;transform-box:fill-box;transform-origin:center}@keyframes ping{0%{transform:scale(.6);opacity:.9}100%{transform:scale(2);opacity:0}}</style>
+<rect width="960" height="130" rx="16" fill="#0c1e2b"/>
+<path d="M110 51H850" stroke="#3b6874" stroke-width="3"/>
+<path class="flow" d="M110 51H850" stroke="#75edcd" stroke-width="3" stroke-dasharray="18 102"/>
+<g transform="translate(114 51)"><circle r="23" stroke="#6ef5c4" fill="#102c38" stroke-width="2"/><g text-anchor="middle" font-family="monospace" font-size="18"><text y="6" fill="#fff">01</text><text y="54" fill="#6ef5c4">8 ms</text></g></g>
+<g transform="translate(358 51)"><circle r="23" stroke="#ffc478" fill="#102c38" stroke-width="2"/><g text-anchor="middle" font-family="monospace" font-size="18"><text y="6" fill="#fff">02</text><text y="54" fill="#ffc478">?</text></g></g>
+<g transform="translate(602 51)"><circle r="23" stroke="#6ef5c4" fill="#102c38" stroke-width="2"/><g text-anchor="middle" font-family="monospace" font-size="18"><text y="6" fill="#fff">03</text><text y="54" fill="#6ef5c4">24 ms</text></g></g>
+<g transform="translate(846 51)"><circle r="23" stroke="#6ef5c4" fill="#102c38" stroke-width="2"/><g text-anchor="middle" font-family="monospace" font-size="18"><text y="6" fill="#fff">04</text><text y="54" fill="#6ef5c4">31 ms</text></g></g>
+</svg>

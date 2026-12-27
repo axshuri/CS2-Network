@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 252" width="1024" height="252">
+<title>CS2 Network Intelligence</title>
+<style>@media(prefers-reduced-motion:reduce){.flow,.beacon{animation:none!important}}.flow{animation:move 5s linear infinite}@keyframes move{to{stroke-dashoffset:-240}}.beacon{animation:ping 3s ease-out infinite;transform-box:fill-box;transform-origin:center}@keyframes ping{0%{transform:scale(.6);opacity:.9}100%{transform:scale(2);opacity:0}}</style>
+<defs><pattern id="grid" width="22" height="22" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#8db2bd" opacity=".27"/></pattern>
+<linearGradient id="sky"><stop stop-color="#081520"/><stop offset="1" stop-color="#123541"/></linearGradient></defs>
+<rect width="1024" height="252" rx="22" fill="url(#sky)"/>
+<rect width="1024" height="252" rx="22" fill="url(#grid)"/>
+<g fill="none" stroke="#57b9ad" opacity=".19">
+<path d="M435 252 C480 110 720 250 790 0"/>
+<path d="M448 252 C493 116 730 240 802 0"/>
+<path d="M461 252 C506 122 740 230 814 0"/>
+<path d="M474 252 C519 128 750 220 826 0"/>
+<path d="M487 252 C532 134 760 210 838 0"/>
+<path d="M500 252 C545 140 770 200 850 0"/>
+<path d="M513 252 C558 146 780 190 862 0"/>
+<path d="M526 252 C571 152 790 180 874 0"/>
+<path d="M539 252 C584 158 800 170 886 0"/>
+<path d="M552 252 C597 164 810 160 898 0"/>
+<path d="M565 252 C610 170 820 150 910 0"/>
+<path d="M578 252 C623 176 830 140 922 0"/>
+<path d="M591 252 C636 182 840 130 934 0"/>
+<path d="M604 252 C649 188 850 120 946 0"/>
+<path d="M617 252 C662 194 860 110 958 0"/>
+<path d="M630 252 C675 200 870 100 970 0"/>
+<path d="M643 252 C688 206 880 90 982 0"/>
+<path d="M656 252 C701 212 890 80 994 0"/>
+</g>
+<g transform="translate(48 76)"><rect width="100" height="100" rx="26" fill="#6ef5c4"/>
+<path d="M22 65 43 29h32L54 65H22Zm18 7h30l10-17" stroke="#09232b" fill="none" stroke-width="8" stroke-linejoin="round"/>
+<circle cx="43" cy="29" r="7" fill="#09232b"/></g>
+<g font-family="Segoe UI,Arial,sans-serif" fill="#f3ffff" font-weight="700">
+<text x="177" y="118" font-size="54" letter-spacing="-2">CS2 Network</text>
+<text x="180" y="161" font-size="24" letter-spacing="6" fill="#6ef5c4">INTELLIGENCE</text></g>
+<path d="M593 179 658 207 768 142 881 190 948 96M690 111 747 48 865 71" fill="none" stroke="#476575" stroke-width="2"/>
+<polyline points="593,179 690,111 768,142 865,71 948,96" fill="none" stroke="#41a897" stroke-width="4"/>
+<polyline class="flow" points="593,179 690,111 768,142 865,71 948,96" fill="none" stroke="#baffed" stroke-width="4" stroke-dasharray="30 90"/>
+<circle cx="593" cy="179" r="8" fill="#0b1c28" stroke="#6ef5c4" stroke-width="4"/>
+<circle cx="690" cy="111" r="8" fill="#0b1c28" stroke="#6ef5c4" stroke-width="4"/>
+<circle cx="768" cy="142" r="8" fill="#0b1c28" stroke="#6ef5c4" stroke-width="4"/>
+<circle cx="865" cy="71" r="8" fill="#0b1c28" stroke="#6ef5c4" stroke-width="4"/>
+<circle cx="948" cy="96" r="8" fill="#0b1c28" stroke="#6ef5c4" stroke-width="4"/>
+<circle class="beacon" cx="948" cy="96" r="17" stroke="#6ef5c4" fill="none"/>
+</svg>
